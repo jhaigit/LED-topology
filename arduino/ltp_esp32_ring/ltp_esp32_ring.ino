@@ -16,7 +16,6 @@
 
 #include <Preferences.h>
 #include <ArduinoJson.h>
-#include "esp_task_wdt.h"
 #include "esp_system.h"
 #include "config.h"
 #include "telnet_server.h"
@@ -1245,7 +1244,9 @@ void loop() {
         terminal.processCommand(telnet.getLine());
     }
 
-    // Feed watchdog and yield to prevent reset when USB disconnected
-    esp_task_wdt_reset();
+    // Yield to the idle task so the core's own watchdog stays fed.
+    // No esp_task_wdt_reset() here: the loop task is not subscribed to the
+    // task watchdog, so on esp32 core 3.x the call only logs
+    // "esp_task_wdt_reset(707): task not found" every pass, flooding USB.
     yield();
 }
