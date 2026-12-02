@@ -6,6 +6,8 @@
  * output and the clock differ too much between the two processors to share:
  *   ws2812_teensy3.h  bit-banged, the pattern calculated between pixels
  *   ws2812_teensy4.h  sent by a UART while the pattern is calculated
+ * The Teensy 4.x can also send WS2812 from a frame buffer, the ordinary way:
+ *   ws2812_buffer_teensy4.h  PJRC's WS2812Serial on the same UART and pin
  */
 
 #ifndef LTP_STREAM_PLATFORM_TEENSY_H
@@ -18,6 +20,9 @@
 #include "ws2812_teensy4.h"
 #else
 #include "ws2812_teensy3.h"
+#endif
+#if HAS_FRAME_BUFFER
+#include "ws2812_buffer_teensy4.h"
 #endif
 
 // ============================================================================
@@ -95,6 +100,11 @@ static bool lpdShow(uint16_t count, uint16_t total, const uint8_t order[3]) {
 
 static void platformInit() {
     clockInit();
+#if HAS_FRAME_BUFFER
+    // Has the library claim its DMA channel once, here. wsInit() then takes
+    // the UART for the stream driver, which is how the board starts.
+    bufTakeUart();
+#endif
     wsInit();
     spiInit();
     Serial.begin(SERIAL_BAUD);  // USB: the baud rate is ignored
@@ -112,6 +122,29 @@ static bool platformShow(uint8_t ledType, uint16_t count, uint16_t total, const 
         default:            return wsShow(count, total, order);
     }
 }
+
+#if HAS_FRAME_BUFFER
+// The WS2812 pin belongs to one driver at a time. These hand it over, each
+// after the other driver's last frame has left and latched.
+static void platformUseBuffer() {
+    bufTakeUart();
+}
+
+static void platformUseStream() {
+    bufReleaseUart();
+    wsInit();
+}
+
+// Send a frame from the frame buffer (frame_buffer.h): `count` pixels, then
+// black up to the size of the buffer.
+static void platformShowBuffer(const uint8_t (*frame)[3], uint16_t count, uint8_t brightness,
+                               const uint8_t order[3]) {
+#if HAS_LOAD_CONTROL
+    fxRuntime.load = 0;  // nothing is calculated against the clock in this mode
+#endif
+    bufShow(frame, count, brightness, order);
+}
+#endif
 
 static void platformPatternChanged() {}
 

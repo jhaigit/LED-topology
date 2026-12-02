@@ -15,6 +15,18 @@
  *     #define FXC_HAS_LPD8806    0            // board can drive LPD8806
  *     #define FXC_HAS_LOAD       0            // board measures its pixel-time load
  *     #include <ltp_fx_controls.h>
+ *
+ * A board built around one LED array can also name it, so that it is what the
+ * factory settings describe (otherwise: a strip of 60):
+ *
+ *     #define FXC_DEFAULT_NUM_PIXELS     256
+ *     #define FXC_DEFAULT_MATRIX_WIDTH   16
+ *     #define FXC_DEFAULT_MATRIX_LAYOUT  FX_LAYOUT_SERPENTINE
+ *
+ * A board that can also keep frames in RAM gets the frame_buffer control:
+ *
+ *     #define FXC_HAS_BUFFER     1            // board has a frame buffer as well
+ *     #define FXC_BUFFER_PIXELS  256          // LEDs that buffer holds
  */
 
 #ifndef LTP_FX_CONTROLS_H
@@ -38,6 +50,12 @@
 #endif
 #ifndef FXC_HAS_LOAD
 #define FXC_HAS_LOAD 0
+#endif
+#ifndef FXC_HAS_BUFFER
+#define FXC_HAS_BUFFER 0
+#endif
+#if FXC_HAS_BUFFER && !defined(FXC_BUFFER_PIXELS)
+#error "Define FXC_BUFFER_PIXELS, the size of the frame buffer, with FXC_HAS_BUFFER"
 #endif
 
 // ============================================================================
@@ -66,6 +84,7 @@
 #define FXC_ID_MAX_FPS        21
 #define FXC_ID_FPS            22   // read-only: frames per second achieved
 #define FXC_ID_LOAD           23   // read-only, with FXC_HAS_LOAD: see FxRuntime::load
+#define FXC_ID_FRAME_BUFFER   24   // with FXC_HAS_BUFFER: see FxConfig::frameBuffer
 #define FXC_ID_SAVE           0xF0
 #define FXC_ID_REBOOT         0xF1
 
@@ -111,7 +130,12 @@
 // ============================================================================
 
 #define FXC_MAGIC       0x4C53   // "LS": LTP stream firmware
-#define FXC_VERSION     1
+// Version 2 is version 1 with frameBuffer added at the end. Only a board with
+// a frame buffer has the field; the others go on writing version 1, byte for
+// byte what they wrote before, so their stored settings stay good.
+#define FXC_VERSION_BASE    1
+#define FXC_VERSION_BUFFER  2
+#define FXC_VERSION     (FXC_HAS_BUFFER ? FXC_VERSION_BUFFER : FXC_VERSION_BASE)
 #define FXC_NAME_MAXLEN 15       // wire cap of INFO_ALL / SET_NAME: 15 chars + NUL
 
 // Factory defaults. A strip of 60 at a quarter brightness draws well under
@@ -119,7 +143,6 @@
 #define FXC_DEFAULT_BRIGHTNESS  64
 #define FXC_DEFAULT_MODE        FX_RAINBOW
 #define FXC_DEFAULT_CYCLE_TIME  10    // seconds per effect in cycle mode
-#define FXC_DEFAULT_NUM_PIXELS  60
 #define FXC_DEFAULT_SPEED       FX_SPEED_NOMINAL
 #define FXC_DEFAULT_SCALE       32    // 64 px per colour cycle
 #define FXC_DEFAULT_SATURATION  255
@@ -130,6 +153,28 @@
 #define FXC_MAX_FPS_LIMIT       200
 #define FXC_MAX_CYCLE_TIME      3600
 #define FXC_MAX_MATRIX_WIDTH    255   // the control is one byte
+
+// The LEDs the factory settings describe. A sketch may set them, see the top
+// of this file.
+#ifndef FXC_DEFAULT_NUM_PIXELS
+#define FXC_DEFAULT_NUM_PIXELS     60
+#endif
+#ifndef FXC_DEFAULT_MATRIX_WIDTH
+#define FXC_DEFAULT_MATRIX_WIDTH   1  // a strip
+#endif
+#ifndef FXC_DEFAULT_MATRIX_LAYOUT
+#define FXC_DEFAULT_MATRIX_LAYOUT  0
+#endif
+// Checked here because nothing would complain at run time: fxcSanitize()
+// repairs with these same values, and a width that does not divide the count
+// quietly makes a strip.
+static_assert(FXC_DEFAULT_NUM_PIXELS >= 1 && FXC_DEFAULT_NUM_PIXELS <= FXC_MAX_PIXELS,
+              "FXC_DEFAULT_NUM_PIXELS is outside 1..FXC_MAX_PIXELS");
+static_assert(FXC_DEFAULT_MATRIX_WIDTH >= 1 && FXC_DEFAULT_MATRIX_WIDTH <= FXC_MAX_MATRIX_WIDTH &&
+              FXC_DEFAULT_NUM_PIXELS % FXC_DEFAULT_MATRIX_WIDTH == 0,
+              "FXC_DEFAULT_MATRIX_WIDTH must divide FXC_DEFAULT_NUM_PIXELS");
+static_assert((FXC_DEFAULT_MATRIX_LAYOUT & ~FX_LAYOUT_MASK) == 0,
+              "FXC_DEFAULT_MATRIX_LAYOUT has bits that are not FX_LAYOUT_* flags");
 
 struct FxConfig {
     uint16_t magic;
@@ -152,6 +197,12 @@ struct FxConfig {
     uint8_t reverse;
     uint8_t maxFps;
     char name[FXC_NAME_MAXLEN + 1];
+#if FXC_HAS_BUFFER
+    // 0: every pixel is calculated as it is sent and nothing is kept (the
+    // point of this firmware). 1: frames are held in RAM and sent from
+    // there, the ordinary way; host pixel data is then accepted too.
+    uint8_t frameBuffer;
+#endif
 };
 
 // Everything that changes while running and is not saved.
@@ -216,6 +267,9 @@ FXC_STR(fxcN_intensity, "intensity");       FXC_STR(fxcD_intensity, "tail, densi
 FXC_STR(fxcN_count, "count");               FXC_STR(fxcD_count, "how many objects");
 FXC_STR(fxcN_reverse, "reverse");           FXC_STR(fxcD_reverse, "flip direction");
 FXC_STR(fxcN_max_fps, "max_fps");           FXC_STR(fxcD_max_fps, "frame rate limit");
+#if FXC_HAS_BUFFER
+FXC_STR(fxcN_frame_buffer, "frame_buffer"); FXC_STR(fxcD_frame_buffer, "0=on the fly, 1=RAM");
+#endif
 FXC_STR(fxcN_fps, "fps");                   FXC_STR(fxcD_fps, "frame rate achieved");
 #if FXC_HAS_LOAD
 FXC_STR(fxcN_load, "load");                 FXC_STR(fxcD_load, "% of pixel time used");
@@ -335,6 +389,10 @@ static const FxControlDef fxControlDefs[] PROGMEM = {
       fxcN_reverse, fxcD_reverse, FXC_NO_OPTIONS, FXC_AT(reverse) },
     { FXC_ID_MAX_FPS,       FXC_TYPE_UINT8,  FXC_FLAG_HARDWARE, 1, FXC_MAX_FPS_LIMIT,
       fxcN_max_fps, fxcD_max_fps, FXC_NO_OPTIONS, FXC_AT(maxFps) },
+#if FXC_HAS_BUFFER
+    { FXC_ID_FRAME_BUFFER,  FXC_TYPE_BOOL,   FXC_FLAG_HARDWARE, 0, 1,
+      fxcN_frame_buffer, fxcD_frame_buffer, FXC_NO_OPTIONS, FXC_AT(frameBuffer) },
+#endif
     { FXC_ID_FPS,           FXC_TYPE_UINT16, FXC_FLAG_READONLY | FXC_FLAG_VOLATILE, 0, 32767,
       fxcN_fps, fxcD_fps, FXC_NO_OPTIONS, FXC_NO_STORAGE },
 #if FXC_HAS_LOAD
@@ -397,8 +455,8 @@ static void fxcDefaultsInto(FxConfig& c) {
     c.cycleTime = FXC_DEFAULT_CYCLE_TIME;
     c.numPixels = FXC_DEFAULT_NUM_PIXELS;
     c.ledType = FXLED_WS2812;
-    c.matrixWidth = 1;
-    c.matrixLayout = 0;
+    c.matrixWidth = FXC_DEFAULT_MATRIX_WIDTH;
+    c.matrixLayout = FXC_DEFAULT_MATRIX_LAYOUT;
     c.colorOrder = FXORDER_DEFAULT;
     c.speed = FXC_DEFAULT_SPEED;
     c.scale = FXC_DEFAULT_SCALE;
@@ -409,6 +467,9 @@ static void fxcDefaultsInto(FxConfig& c) {
     c.count = FXC_DEFAULT_COUNT;
     c.reverse = 0;
     c.maxFps = FXC_DEFAULT_MAX_FPS;
+#if FXC_HAS_BUFFER
+    c.frameBuffer = 0;
+#endif
     strncpy(c.name, FXC_DEFAULT_NAME, FXC_NAME_MAXLEN);
     c.name[FXC_NAME_MAXLEN] = '\0';
 }
@@ -417,9 +478,17 @@ static void fxcDefaults() {
     fxcDefaultsInto(fxConfig);
 }
 
-// True if a block read from storage is one of ours.
-static bool fxcStoredValid(const FxConfig& stored) {
-    return stored.magic == FXC_MAGIC && stored.version == FXC_VERSION;
+// True if a block read from storage is one of ours. One written before the
+// board had a frame buffer is brought up to date in place.
+static bool fxcStoredValid(FxConfig& stored) {
+    if (stored.magic != FXC_MAGIC) return false;
+#if FXC_HAS_BUFFER
+    if (stored.version == FXC_VERSION_BASE) {
+        stored.frameBuffer = 0;  // read from beyond the end of the old block
+        stored.version = FXC_VERSION_BUFFER;
+    }
+#endif
+    return stored.version == FXC_VERSION;
 }
 
 static void fxcSetName(const uint8_t* text, uint16_t length) {
@@ -436,6 +505,13 @@ static void fxcSetName(const uint8_t* text, uint16_t length) {
         fxConfig.name[FXC_NAME_MAXLEN] = '\0';
     }
 }
+
+#if FXC_HAS_BUFFER
+// What the frame buffer can drive: WS2812, and no more LEDs than it holds.
+static bool fxcBufferCanDrive(uint16_t numPixels, uint8_t ledType) {
+    return numPixels <= FXC_BUFFER_PIXELS && ledType == FXLED_WS2812;
+}
+#endif
 
 // Hand the geometry to the engine. A width that does not divide the pixel
 // count cannot describe a matrix, so it falls back to a strip.
@@ -466,6 +542,9 @@ static void fxcSanitize() {
         if (!ok) memcpy(at, (const uint8_t*)&factory + def.offset, size);
     }
     fxConfig.name[FXC_NAME_MAXLEN] = '\0';
+#if FXC_HAS_BUFFER
+    if (!fxcBufferCanDrive(fxConfig.numPixels, fxConfig.ledType)) fxConfig.frameBuffer = 0;
+#endif
     fxcApplyGeometry();
 }
 
@@ -531,11 +610,24 @@ static uint8_t fxcSet(uint8_t id, uint16_t value) {
             if (fxConfig.numPixels % value != 0) return FXC_ERR_VALUE;
             break;
         case FXC_ID_NUM_PIXELS:
+#if FXC_HAS_BUFFER
+            if (fxConfig.frameBuffer && !fxcBufferCanDrive(value, fxConfig.ledType)) return FXC_ERR_VALUE;
+#endif
             if (value < fxConfig.numPixels) fxcRequestBlank(fxConfig.numPixels, fxConfig.ledType);
             break;
         case FXC_ID_LED_TYPE:
+#if FXC_HAS_BUFFER
+            if (fxConfig.frameBuffer && !fxcBufferCanDrive(fxConfig.numPixels, (uint8_t)value)) return FXC_ERR_VALUE;
+#endif
             if (value != fxConfig.ledType) fxcRequestBlank(fxConfig.numPixels, fxConfig.ledType);
             break;
+#if FXC_HAS_BUFFER
+        case FXC_ID_FRAME_BUFFER:
+            // Refused, not shrunk to fit: switch frame_buffer off to use more
+            // LEDs or another chip.
+            if (value && !fxcBufferCanDrive(fxConfig.numPixels, fxConfig.ledType)) return FXC_ERR_VALUE;
+            break;
+#endif
         case FXC_ID_LOCAL_MODE:
             fxcRestartCycle();
             break;

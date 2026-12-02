@@ -289,7 +289,36 @@ the sum of up to a few hundred moving objects worked out once per frame, with
 sub-pixel positions, square roots and several octaves of three-dimensional
 noise. The heaviest needs about 2000 instructions per pixel, counted in a CPU
 emulator: under a quarter of the budget even at two cycles per instruction.
-Compiled and tested against models; not yet run on a board.
+Compiled and tested against models; first run on a board on 2026-12-02, see
+below.
+
+### First hardware (planned 2026-12-01, running 2026-12-02)
+
+The first board to run any of this is a Teensy 4.0 driving a 16 x 16
+WS2812 panel through one gate of a 74AHCT125. The factory settings of the
+Teensy 4.0 build now describe that panel. The circuit is drawn in
+`arduino/ltp_stream_serial/config.h`; the parts, the connections, the supply
+current of each pattern and a first power-up procedure are in
+`arduino/ltp_stream_serial/README.md`.
+
+2026-12-02: built and loaded. The firmware runs and reports about 62 frames a
+second with none cut short, but the panel did not show the pattern, and the
+cause - circuit or the untried UART driver - was not known. Since a
+Teensy 4.0 has the RAM for a frame buffer whatever the experiment is about,
+the build got one as an option: a `frame_buffer` control that sends the same
+patterns from RAM through PJRC's WS2812Serial library on the same pin, and
+takes pixel data from the host. It serves as the control for the experiment
+and proves the circuit: a panel that works with it on and not with it off
+has found a fault in the stream driver.
+
+The same day, with that build loaded, the owner reported: "even the first
+version works now, so the Teensy 4.0 circuit is good." The patterns
+calculated on the fly, with nothing stored per LED, show on the panel: the
+first result of this report on real hardware. The first test had shown
+nothing because the power supply's ground was disconnected, a fault on the
+bench and not in the firmware. Nothing has been measured on the board yet: bit timing, the
+calculation load per pattern and longer chains are still figures from
+models.
 
 ## Sources
 

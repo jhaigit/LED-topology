@@ -15,6 +15,12 @@
  * Pixel commands (PIXEL_*, SHOW) are read and dropped. GET_PIXELS works: the
  * pattern is a function of position and time, so any pixel of the current
  * frame can be recalculated on request.
+ *
+ * The Teensy 4.0 can do it the ordinary way as well. With its frame_buffer
+ * control on, frames are kept in RAM and sent from there by PJRC's
+ * WS2812Serial library; the patterns are drawn into the buffer, and pixel
+ * commands are no longer dropped but fill it (frame_buffer.h,
+ * ws2812_buffer_teensy4.h).
  */
 
 #include <EEPROM.h>
@@ -24,14 +30,29 @@
 
 #define FXC_MAX_PIXELS    MAX_PIXELS
 #define FXC_DEFAULT_NAME  DEVICE_NAME
+// The LEDs each board is set up for. Every board's section of config.h names
+// them, so a missing one stops the build rather than leaving a strip of 60.
+#define FXC_DEFAULT_NUM_PIXELS     DEFAULT_NUM_PIXELS
+#define FXC_DEFAULT_MATRIX_WIDTH   DEFAULT_MATRIX_WIDTH
+#define FXC_DEFAULT_MATRIX_LAYOUT  DEFAULT_MATRIX_LAYOUT
 #define FXC_HAS_APA102    1
 #define FXC_HAS_LPD8806   HAS_LPD8806
 #define FXC_HAS_LOAD      HAS_LOAD_CONTROL
+#define FXC_HAS_BUFFER    HAS_FRAME_BUFFER
+#if HAS_FRAME_BUFFER
+#define FXC_BUFFER_PIXELS FRAME_BUFFER_PIXELS
+#endif
 #include <ltp_fx_controls.h>
 
+#if HAS_FRAME_BUFFER
+#include "frame_buffer.h"
+#endif
 #include "build_info.h"
 
-#if defined(BOARD_AVR)
+#if defined(STREAM_HOST_PLATFORM)
+// The tests' stand-in for a board: tests/test_firmware/stream_host.
+#include "platform_host.h"
+#elif defined(BOARD_AVR)
 #include "platform_avr.h"
 #else
 #include "platform_teensy.h"
@@ -62,7 +83,8 @@ LtpProtocol protocol(HOST, protocolBuffer, MAX_PAYLOAD_SIZE);
 
 static struct {
     uint32_t framesDisplayed;
-    uint32_t pixelPacketsIgnored;  // pixel commands and SHOW, read and dropped
+    uint32_t pixelPackets;         // pixel commands and SHOW: dropped, or used with frame_buffer on
+    uint32_t pixelBytes;           // pixel data taken into the frame buffer
     uint16_t framesCutShort;       // frames the pattern could not finish in time
     uint16_t hostOverflows;        // times host bytes were lost
     uint32_t uptimeMs;
@@ -86,6 +108,17 @@ static uint16_t hostQuietMs;
 static uint16_t heartbeatMs;
 #endif
 
+#if HAS_FRAME_BUFFER
+// Which driver has the WS2812 pin now. It follows the frame_buffer control
+// through syncOutput().
+static bool outputBuffered;
+// How the host wants its pixel frames shown: after every pixel command, or
+// only on SHOW; and whether SHOW is answered. Set through controls 3 and 4,
+// as on the firmware that takes pixel data only.
+static bool hostAutoShow;
+static bool hostFrameAck;
+#endif
+
 // ============================================================================
 // SETTINGS STORAGE
 // ============================================================================
@@ -106,6 +139,9 @@ static void loadConfig() {
     }
     fxcSanitize();
     fxcRestartCycle();
+#if HAS_FRAME_BUFFER
+    fbHostOwned = false;
+#endif
     frameDirty = true;
 }
 
@@ -117,6 +153,9 @@ static void resetConfig() {
     fxcRestartCycle();
     fxcRequestBlank(oldPixels, oldLedType);
     saveConfig();
+#if HAS_FRAME_BUFFER
+    fbHostOwned = false;
+#endif
     frameDirty = true;
 }
 
@@ -130,8 +169,49 @@ static bool isStaticEffect(uint8_t effect) {
     return effect == FX_OFF || effect == FX_SOLID;
 }
 
+#if HAS_FRAME_BUFFER
+// Give the WS2812 pin to the driver the frame_buffer control asks for. Called
+// before anything is sent or drawn, so a control, a loaded configuration and
+// a reset all take effect the same way.
+static void syncOutput() {
+    bool want = fxConfig.frameBuffer != 0;
+    if (want == outputBuffered) return;
+    if (want) {
+        // LEDs beyond the buffer that are waiting to be turned off can be
+        // reached only by the stream driver: do it while it has the pin.
+        if (fxRuntime.blankTo > FRAME_BUFFER_PIXELS && fxRuntime.blankLedType == FXLED_WS2812) {
+            uint8_t order[3];
+            fxcWireOrder(FXLED_WS2812, order);
+            platformShow(FXLED_WS2812, 0, fxRuntime.blankTo, order);
+            fxRuntime.blankTo = 0;
+        }
+        platformUseBuffer();
+    } else {
+        platformUseStream();
+    }
+    outputBuffered = want;
+    fbHostOwned = false;  // either way the pattern has the LEDs again
+    frameDirty = true;
+}
+
+// Send the frame buffer. The pattern engine has applied the brightness to
+// what it drew; pixels from the host are stored as sent and scaled here.
+static void showBuffer() {
+    uint8_t order[3];
+    fxcWireOrder(FXLED_WS2812, order);
+    platformShowBuffer(fbPixels, fxConfig.numPixels, fbHostOwned ? fxConfig.brightness : 255, order);
+    fxRuntime.blankTo = 0;  // a buffered frame reaches every LED this mode can drive
+    stats.framesDisplayed++;
+    fpsWindowFrames++;
+}
+#endif
+
 static void renderFrame() {
     uint8_t order[3];
+
+#if HAS_FRAME_BUFFER
+    syncOutput();
+#endif
 
     // LEDs left lit on the output we just switched away from.
     if (fxRuntime.blankTo && fxRuntime.blankLedType != fxConfig.ledType) {
@@ -139,6 +219,21 @@ static void renderFrame() {
         platformShow(fxRuntime.blankLedType, 0, fxRuntime.blankTo, order);
         fxRuntime.blankTo = 0;
     }
+
+#if HAS_FRAME_BUFFER
+    if (outputBuffered) {
+        // The same frame the stream driver would have sent, drawn into the
+        // buffer first. Pixels the host put there are left alone, and shown
+        // when the host says (handleShow, auto_show), not when a frame is due.
+        if (!fbHostOwned) {
+            fxcBeginFrame();
+            fbRenderPattern(fxConfig.numPixels);
+            showBuffer();
+        }
+        frameDirty = false;
+        return;
+    }
+#endif
 
     // If the strip got shorter, send black to the pixels dropped off the end.
     uint16_t total = fxConfig.numPixels;
@@ -167,6 +262,10 @@ static void updateFrames(uint16_t elapsedMs) {
         fpsWindowMs = 0;
         fpsWindowFrames = 0;
     }
+
+#if HAS_FRAME_BUFFER
+    syncOutput();  // a switch of frame_buffer does not wait for the next frame to be due
+#endif
 
     uint16_t interval = 1000 / (fxConfig.maxFps ? fxConfig.maxFps : 1);
     if (sinceFrameMs < interval) return;
@@ -237,7 +336,16 @@ static uint8_t textLength(const char* text, uint8_t maxLen) {
 }
 
 #define CAPS_BYTE_1 (CAPS_BRIGHTNESS | CAPS_EXTENDED)
-#define CAPS_BYTE_2 (CAPS_PIXEL_READBACK | CAPS_EEPROM | CAPS_NO_PIXEL_INPUT)
+
+// A host reads this when it connects: with CAPS_NO_PIXEL_INPUT set it sends
+// no frames. After frame_buffer is switched, it has to ask again.
+static uint8_t capsByte2() {
+    uint8_t caps = CAPS_PIXEL_READBACK | CAPS_EEPROM;
+#if HAS_FRAME_BUFFER
+    if (fxConfig.frameBuffer) return caps | CAPS_FRAME_ACK;
+#endif
+    return caps | CAPS_NO_PIXEL_INPUT;
+}
 
 // The eleven bytes HELLO and INFO_ALL share.
 static void streamIdentity() {
@@ -249,7 +357,7 @@ static void streamIdentity() {
     streamWord(fxConfig.numPixels);
     streamByte(COLOR_RGB);
     streamByte(CAPS_BYTE_1);
-    streamByte(CAPS_BYTE_2);
+    streamByte(capsByte2());
     streamByte(FXC_NUM_CONTROLS);
 }
 
@@ -309,9 +417,9 @@ static void sendInfoStatus() {
 
 static void sendInfoStats() {
     streamBegin(CMD_INFO_RESPONSE, 20);
-    streamLong(stats.pixelPacketsIgnored);  // "frames received": none are used
+    streamLong(stats.pixelPackets);         // "frames received": used only with frame_buffer on
     streamLong(stats.framesDisplayed);
-    streamLong(0);                          // pixel bytes received
+    streamLong(stats.pixelBytes);
     streamWord(0);                          // checksum errors (not counted by the parser)
     streamWord(stats.framesCutShort + stats.hostOverflows);
     streamLong(stats.uptimeMs / 1000);
@@ -427,6 +535,16 @@ static void handleSetControl(const LtpPacket& pkt) {
     }
     uint8_t id = pkt.payload[0];
     uint16_t value = pkt.payload[1];
+#if HAS_FRAME_BUFFER
+    // Not in the control table (fxcSet() takes and ignores them): how the
+    // host wants the pixel frames it sends to be shown.
+    if (id == CTRL_ID_AUTO_SHOW || id == CTRL_ID_FRAME_ACK) {
+        if (id == CTRL_ID_AUTO_SHOW) hostAutoShow = value != 0;
+        else hostFrameAck = value != 0;
+        protocol.sendAck(CMD_SET_CONTROL);
+        return;
+    }
+#endif
     int8_t index = fxcFind(id);
     if (index >= 0 && pgm_read_byte(&fxControlDefs[index].type) == FXC_TYPE_UINT16) {
         if (pkt.length < 3) {
@@ -450,12 +568,18 @@ static void handleSetControl(const LtpPacket& pkt) {
             protocol.sendNak(CMD_SET_CONTROL, ERR_INVALID_PARAM);
             return;
     }
-    if (id == FXC_ID_LOCAL_MODE) platformPatternChanged();
+    if (id == FXC_ID_LOCAL_MODE) {
+        platformPatternChanged();
+#if HAS_FRAME_BUFFER
+        fbHostOwned = false;  // choosing a pattern takes the LEDs back from the host's pixels
+#endif
+    }
     frameDirty = true;
     protocol.sendAck(CMD_SET_CONTROL);
 }
 
-// Pixel read-back: recalculate the requested pixels of the frame on show.
+// Pixel read-back: recalculate the requested pixels of the frame on show, or
+// read them from the frame buffer if the host put them there.
 static void handleGetPixels(const LtpPacket& pkt) {
     if (pkt.length < 5) {
         protocol.sendNak(CMD_GET_PIXELS, ERR_INVALID_LENGTH);
@@ -481,6 +605,10 @@ static void handleGetPixels(const LtpPacket& pkt) {
     streamWord(count);
     for (uint16_t i = 0; i < count; i++) {
         uint8_t rgb[3];
+#if HAS_FRAME_BUFFER
+        if (fxConfig.frameBuffer && fbHostOwned) fbRead(start + i, rgb);
+        else
+#endif
         fxAt(start + i, rgb);
         streamByte(rgb[0]);
         streamByte(rgb[1]);
@@ -499,11 +627,122 @@ static bool isPixelCommand(uint8_t cmd) {
     return cmd == CMD_SHOW || (cmd >= CMD_PIXEL_SET_ALL && cmd <= 0x3F);
 }
 
+#if HAS_FRAME_BUFFER
+// ============================================================================
+// PROTOCOL: PIXEL DATA (frame_buffer on)
+// ============================================================================
+
+// The commands ltp_328p_dual takes, with its replies: nothing on success,
+// since the host does not wait for an answer to a frame.
+
+// A pixel command has been carried out on the frame buffer.
+static void hostPixelsWritten(uint32_t bytes) {
+    stats.pixelPackets++;
+    stats.pixelBytes += bytes;
+    if (hostAutoShow) showBuffer();
+}
+
+static void handleShow(const LtpPacket& pkt) {
+    stats.pixelPackets++;
+    // A pattern frame is shown when it is drawn; only the host's wait for this.
+    if (fbHostOwned) showBuffer();
+    if (hostFrameAck && pkt.length >= 2) {
+        uint16_t timestamp = (uint16_t)millis();
+        uint8_t reply[4] = { pkt.payload[0], pkt.payload[1],   // the frame number, back
+                             (uint8_t)(timestamp & 0xFF), (uint8_t)(timestamp >> 8) };
+        protocol.sendPacket(CMD_FRAME_ACK, reply, sizeof(reply));
+    }
+}
+
+static void handlePixelSetAll(const LtpPacket& pkt) {
+    if (pkt.length < 4) {
+        protocol.sendNak(CMD_PIXEL_SET_ALL, ERR_INVALID_LENGTH);
+        return;
+    }
+    if (pkt.payload[0] != 0 && pkt.payload[0] != STRIP_ALL) {
+        protocol.sendNak(CMD_PIXEL_SET_ALL, ERR_INVALID_PARAM);
+        return;
+    }
+    fbHostBegin();
+    fbFill(0, fxConfig.numPixels, pkt.payload[1], pkt.payload[2], pkt.payload[3]);
+    hostPixelsWritten(0);
+}
+
+static void handlePixelSetRange(const LtpPacket& pkt) {
+    if (pkt.length < 8) {
+        protocol.sendNak(CMD_PIXEL_SET_RANGE, ERR_INVALID_LENGTH);
+        return;
+    }
+    if (pkt.payload[0] != 0) {
+        protocol.sendNak(CMD_PIXEL_SET_RANGE, ERR_INVALID_PARAM);
+        return;
+    }
+    uint16_t start = pkt.payload[1] | ((uint16_t)pkt.payload[2] << 8);
+    uint16_t end = pkt.payload[3] | ((uint16_t)pkt.payload[4] << 8);  // one past the last
+    if (start >= fxConfig.numPixels || end > fxConfig.numPixels) {
+        protocol.sendNak(CMD_PIXEL_SET_RANGE, ERR_PIXEL_OVERFLOW);
+        return;
+    }
+    fbHostBegin();
+    fbFill(start, end, pkt.payload[5], pkt.payload[6], pkt.payload[7]);
+    hostPixelsWritten(0);
+}
+
+static void handlePixelFrame(const LtpPacket& pkt) {
+    if (pkt.length < PIXEL_FRAME_HEADER_SIZE) {
+        protocol.sendNak(CMD_PIXEL_FRAME, ERR_INVALID_LENGTH);
+        return;
+    }
+    if (pkt.payload[0] != 0) {
+        protocol.sendNak(CMD_PIXEL_FRAME, ERR_INVALID_PARAM);
+        return;
+    }
+    uint16_t start = pkt.payload[1] | ((uint16_t)pkt.payload[2] << 8);
+    uint16_t count = pkt.payload[3] | ((uint16_t)pkt.payload[4] << 8);
+    uint32_t dataBytes = 3 * (uint32_t)count;
+    if (pkt.length < PIXEL_FRAME_HEADER_SIZE + dataBytes) {
+        protocol.sendNak(CMD_PIXEL_FRAME, ERR_INVALID_LENGTH);
+        return;
+    }
+    if ((uint32_t)start + count > fxConfig.numPixels) {
+        protocol.sendNak(CMD_PIXEL_FRAME, ERR_PIXEL_OVERFLOW);
+        return;
+    }
+    fbHostBegin();
+    fbWrite(start, count, pkt.payload + PIXEL_FRAME_HEADER_SIZE);
+    hostPixelsWritten(dataBytes);
+}
+
+static void handlePixelCommand(const LtpPacket& pkt) {
+    syncOutput();  // frame_buffer may have been switched on a moment ago
+    // A frame for more LEDs than the buffer holds was read without being kept.
+    if (protocol.isOversize()) {
+        protocol.sendNak(pkt.cmd, ERR_BUFFER_OVERFLOW);
+        return;
+    }
+    switch (pkt.cmd) {
+        case CMD_SHOW:            handleShow(pkt); break;
+        case CMD_PIXEL_SET_ALL:   handlePixelSetAll(pkt); break;
+        case CMD_PIXEL_SET_RANGE: handlePixelSetRange(pkt); break;
+        case CMD_PIXEL_FRAME:     handlePixelFrame(pkt); break;
+        default:  // indexed, run-length, delta and submatrix forms
+            protocol.sendNak(pkt.cmd, ERR_NOT_SUPPORTED);
+            break;
+    }
+}
+#endif // HAS_FRAME_BUFFER
+
 static void processPacket(const LtpPacket& pkt) {
-    // Pixel data is not used. Stay silent, as a sink does on success - the
-    // host does not wait for a reply to frames - unless it asked for one.
     if (isPixelCommand(pkt.cmd)) {
-        stats.pixelPacketsIgnored++;
+#if HAS_FRAME_BUFFER
+        if (fxConfig.frameBuffer) {
+            handlePixelCommand(pkt);
+            return;
+        }
+#endif
+        // Pixel data is not used. Stay silent, as a sink does on success - the
+        // host does not wait for a reply to frames - unless it asked for one.
+        stats.pixelPackets++;
         if (pkt.flags & FLAG_ACK_REQ) protocol.sendNak(pkt.cmd, ERR_NOT_SUPPORTED);
         return;
     }

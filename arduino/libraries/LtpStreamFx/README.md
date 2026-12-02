@@ -117,8 +117,15 @@ Defined in `ltp_fx_controls.h`. Ids 0-11 mean what they mean in
 | 21 | `max_fps` | 1-200 | 60 | Frame rate limit |
 | 22 | `fps` | read-only | | Frame rate achieved |
 | 23 | `load` | read-only | | Teensy 4.0 only: time spent calculating a pixel, as a percentage of the time the pixel takes on the wire. Under 100 the pattern keeps up |
+| 24 | `frame_buffer` | off, on | off | Teensy 4.0 only (`FXC_HAS_BUFFER`): on keeps frames in RAM and sends them from there, and takes pixel data from the host. WS2812 only, at most `FXC_BUFFER_PIXELS` LEDs; see the `ltp_stream_serial` README |
 | 0xF0 | `save` | action | | Store the settings |
 | 0xF1 | `reboot` | action | | Restart |
+
+A sketch can make the factory `num_pixels`, `matrix_width` and
+`matrix_layout` describe the LEDs its board is built with
+(`FXC_DEFAULT_NUM_PIXELS` and its neighbours, at the top of
+`ltp_fx_controls.h`). The Teensy 4.0 build of `ltp_stream_serial` does: 256,
+16 and 1, a 16 x 16 serpentine matrix.
 
 With the Color palette every pattern is drawn in the one chosen colour;
 patterns that normally vary only in colour (Rainbow, Waves, Noise, Plasma,

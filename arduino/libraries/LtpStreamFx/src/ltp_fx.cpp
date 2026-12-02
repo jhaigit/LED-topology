@@ -705,6 +705,25 @@ void fxNext(uint8_t rgb[3]) {
     }
 }
 
+uint16_t fxWireIndex(uint16_t logicalIndex) {
+    if (S.n == 0) fxSetGeometry(1, 1, 0);
+    // The walk of lineStart() and fxNext(), turned round: which wired line
+    // the LED is on, and how far along it.
+    bool serp = (S.layout & FX_LAYOUT_SERPENTINE) != 0;
+    bool bottom = (S.layout & FX_LAYOUT_ORIGIN_BOTTOM) != 0;
+    if (S.layout & FX_LAYOUT_VERTICAL_FIRST) {
+        uint16_t x = logicalIndex / S.h;
+        uint16_t y = logicalIndex % S.h;
+        bool flip = (serp && (x & 1)) != bottom;
+        return (uint16_t)(x * S.h + (flip ? S.h - 1 - y : y));
+    }
+    uint16_t x = logicalIndex % S.w;
+    uint16_t y = logicalIndex / S.w;
+    uint16_t line = bottom ? (uint16_t)(S.h - 1 - y) : y;
+    bool flip = serp && (line & 1);
+    return (uint16_t)(line * S.w + (flip ? S.w - 1 - x : x));
+}
+
 void fxAt(uint16_t logicalIndex, uint8_t rgb[3]) {
     uint16_t x, y;
     if (S.layout & FX_LAYOUT_VERTICAL_FIRST) {

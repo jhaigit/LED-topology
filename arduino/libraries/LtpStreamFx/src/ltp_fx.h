@@ -117,6 +117,11 @@ void fxStart();
 void fxNext(uint8_t rgb[3]);
 void fxAt(uint16_t logicalIndex, uint8_t rgb[3]);
 
+// Where along the wire the LED of fxAt(logicalIndex) sits: 0 for the first
+// LED of the chain. Logical order is the order host pixel data and pixel
+// read-back use, so this is what places host pixels in a frame buffer.
+uint16_t fxWireIndex(uint16_t logicalIndex);
+
 // The palette an effect uses when the palette setting is FXPAL_DEFAULT.
 uint8_t fxDefaultPalette(uint8_t effect);
 
