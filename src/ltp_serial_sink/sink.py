@@ -483,6 +483,15 @@ class SerialSink:
 
     def _handle_stream_setup(self, message: Message) -> Message:
         """Handle stream setup request."""
+        # Whether the device takes pixels was read when it was connected, and
+        # a device can change its mind since (the frame_buffer control of
+        # ltp_stream_serial on a Teensy 4.0): ask it now, so that a route made
+        # after the switch works without restarting this sink. If it does not
+        # answer, what is known stands.
+        refresh = getattr(self._renderer, "refresh_device_info", None)
+        if refresh is not None:
+            refresh()
+
         # A pattern-only device (ltp_stream_serial firmware) shows its own
         # patterns and drops pixel data: refuse the stream rather than accept
         # frames that would go nowhere.

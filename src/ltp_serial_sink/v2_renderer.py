@@ -516,6 +516,33 @@ class V2Renderer:
         logger.info(f"Device name set to {new_name!r}")
         return new_name
 
+    def refresh_device_info(self) -> bool:
+        """Ask the device again what it is; False if it did not answer.
+
+        What a device said when it was connected can go out of date while it
+        runs: the frame_buffer control of ltp_stream_serial on a Teensy 4.0
+        switches pixel input on and off. Whoever is about to rely on
+        accepts_pixels for a decision that lasts - setting up a stream - asks
+        first.
+        """
+        if not self.is_connected() or not self._device:
+            return False
+
+        accepted = self.accepts_pixels
+        try:
+            self._device_info = self._device.refresh_info()
+        except LtpError as e:
+            logger.warning(f"Failed to re-read device info: {e}")
+            self._close_device()
+            return False
+
+        if self.accepts_pixels != accepted:
+            if self.accepts_pixels:
+                logger.info("Device now accepts pixel data")
+            else:
+                logger.info("Device no longer accepts pixel data: it generates its own patterns")
+        return True
+
     def _get_control_type_code(self, type_name: str) -> int:
         """Convert control type name to protocol type code."""
         type_map = {
