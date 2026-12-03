@@ -24,7 +24,13 @@ BUILD_DIR = build
 CLI = arduino-cli
 
 # Version info (embedded at compile time via generated build_info.cpp)
-GIT_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")$(shell git diff --quiet 2>/dev/null || echo "+")
+# "+" after the commit id: the build is not of that commit alone. A tracked
+# file is changed, a change is staged, or there is a file git has not been
+# told about (a whole new sketch, before its first commit). Ignored files, the
+# build's own output among them, do not count. `git diff --quiet` saw only the
+# first of the three. Checked by tests/test_firmware/test_build_stamp.py.
+GIT_DIRTY := $(shell [ -n "$$(git status --porcelain --untracked-files=normal 2>/dev/null)" ] && echo "+")
+GIT_COMMIT := $(shell git rev-parse --short=7 HEAD 2>/dev/null || echo "unknown")$(GIT_DIRTY)
 BUILD_DATE := $(shell date +%Y%m%d)
 BUILD_INFO_CPP = build_info.cpp
 
