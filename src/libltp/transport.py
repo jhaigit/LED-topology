@@ -3,6 +3,7 @@
 import asyncio
 import inspect
 import logging
+import socket
 from abc import ABC, abstractmethod
 from typing import Any, Awaitable, Callable, Union
 
@@ -20,6 +21,40 @@ from libltp.protocol import DataPacket, Message, ProtocolError
 from libltp.types import ColorFormat, Encoding, ErrorCode, MAX_CHUNK_PIXELS, MAX_PACKET_SIZE
 
 logger = logging.getLogger(__name__)
+
+
+# TCP keep-alive for a control connection that a subscription lives on. Once
+# the stream runs, nothing more is said on that connection, so a peer that
+# restarts or loses power without closing it - a microcontroller does both -
+# would never be noticed: the subscriber would wait for frames for ever.
+# With keep-alive the kernel asks after KEEPALIVE_IDLE_S of silence. A peer
+# that has restarted answers that it knows no such connection (within about
+# KEEPALIVE_IDLE_S); one that is gone is given up after KEEPALIVE_PROBES
+# unanswered probes KEEPALIVE_INTERVAL_S apart (5 + 3 x 2 = 11 s in all).
+KEEPALIVE_IDLE_S = 5
+KEEPALIVE_INTERVAL_S = 2
+KEEPALIVE_PROBES = 3
+
+
+def enable_keepalive(sock: socket.socket) -> None:
+    """Have the kernel notice a peer that has gone without closing the connection.
+
+    The three timings are Linux's and macOS's socket options; where one is
+    missing the system's own timing stands, which is hours, and is logged.
+    """
+    sock.setsockopt(socket.SOL_SOCKET, socket.SO_KEEPALIVE, 1)
+    # macOS calls the idle time TCP_KEEPALIVE.
+    idle_option = getattr(socket, "TCP_KEEPIDLE", getattr(socket, "TCP_KEEPALIVE", None))
+    timings = [
+        (idle_option, KEEPALIVE_IDLE_S),
+        (getattr(socket, "TCP_KEEPINTVL", None), KEEPALIVE_INTERVAL_S),
+        (getattr(socket, "TCP_KEEPCNT", None), KEEPALIVE_PROBES),
+    ]
+    for option, value in timings:
+        if option is None:
+            logger.warning("TCP keep-alive timing cannot be set here: the system's default applies")
+            return
+        sock.setsockopt(socket.IPPROTO_TCP, option, value)
 
 
 # Type aliases for callbacks
@@ -247,10 +282,21 @@ class ControlServer:
 class ControlClient:
     """TCP client for control channel connections."""
 
-    def __init__(self, host: str, port: int, handler: MessageHandler | None = None):
+    def __init__(
+        self,
+        host: str,
+        port: int,
+        handler: MessageHandler | None = None,
+        keepalive: bool = False,
+    ):
+        """keepalive: for a connection that is held open and mostly silent,
+        such as the one a subscription lives on. is_connected then turns
+        False within seconds of the peer restarting or vanishing; without it,
+        only when the peer closes the connection or something is sent."""
         self.host = host
         self.port = port
         self.handler = handler
+        self.keepalive = keepalive
 
         self._connection: ControlConnection | None = None
         self._seq = 0
@@ -277,6 +323,8 @@ class ControlClient:
         reader, writer = await asyncio.wait_for(
             asyncio.open_connection(self.host, self.port), timeout=timeout
         )
+        if self.keepalive:
+            enable_keepalive(writer.get_extra_info("socket"))
         self._connection = ControlConnection(reader, writer, self._handle_response)
         logger.info(f"Connected to {self.host}:{self.port}")
 

@@ -467,6 +467,21 @@ class RoutingEngine:
 
         route.status = RouteStatus.DISCONNECTED
 
+    def _check_source_connection(self, route: Route) -> None:
+        """Give the route up if the connection its subscription was made on is gone.
+
+        A source keeps a subscription for as long as that control connection
+        lasts. A source that restarts - a microcontroller after a watchdog
+        reset, say - comes back within seconds with the subscription
+        forgotten and is never seen offline by discovery, so the connection is
+        the one thing that tells. Raising here ends the route's run;
+        _run_route then connects and subscribes again.
+        """
+        client = route._source_client
+        if client is not None and not client.is_connected:
+            logger.warning(f"Route {route.name}: Source's control connection was lost")
+            raise ConnectionError("Source's control connection was lost")
+
     async def _run_proxy_route(
         self, route: Route, source: DeviceState, sink: DeviceState
     ) -> None:
@@ -521,7 +536,7 @@ class RoutingEngine:
         local_ip = self._get_local_ip(source.host)
 
         # Connect to source
-        route._source_client = ControlClient(source.host, source.port)
+        route._source_client = ControlClient(source.host, source.port, keepalive=True)
         await route._source_client.connect()
 
         # Subscribe to source with callback address
@@ -576,6 +591,8 @@ class RoutingEngine:
                 logger.warning(f"Route {route.name}: Source went offline")
                 raise ConnectionError("Source went offline")
 
+            self._check_source_connection(route)
+
             # Check for no-data warning (no frames in 5 seconds after connection)
             elapsed = (datetime.now() - no_data_check_time).total_seconds()
             if elapsed >= 5.0 and route._frames_routed == initial_frames:
@@ -627,7 +644,7 @@ class RoutingEngine:
             await route._sink_client.request(start_req)
 
         # Connect to source and tell it to stream to sink
-        route._source_client = ControlClient(source.host, source.port)
+        route._source_client = ControlClient(source.host, source.port, keepalive=True)
         await route._source_client.connect()
 
         # Subscribe with sink's address as callback target
@@ -680,6 +697,8 @@ class RoutingEngine:
             if not current_source or not current_source.online:
                 logger.warning(f"Route {route.name}: Source went offline")
                 raise ConnectionError("Source went offline")
+
+            self._check_source_connection(route)
 
     async def _run_virtual_source_route(
         self, route: Route, virtual_source: "VirtualSource", sink: DeviceState
@@ -967,7 +986,7 @@ class RoutingEngine:
         receiver_port = route._receiver.actual_port
         local_ip = self._get_local_ip(source.host)
 
-        route._source_client = ControlClient(source.host, source.port)
+        route._source_client = ControlClient(source.host, source.port, keepalive=True)
         await route._source_client.connect()
 
         logger.info(f"Subscribing to source with callback {format_address_port(local_ip, receiver_port)}")
@@ -1011,6 +1030,8 @@ class RoutingEngine:
             current_source = self.controller.get_source(route.source_id)
             if not current_source or not current_source.online:
                 raise ConnectionError("Source went offline")
+
+            self._check_source_connection(route)
 
             any_online = any(
                 (s := self.controller.get_sink(m.sink_id)) and s.online
