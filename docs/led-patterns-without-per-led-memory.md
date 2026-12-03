@@ -320,6 +320,23 @@ bench and not in the firmware. Nothing has been measured on the board yet: bit t
 calculation load per pattern and longer chains are still figures from
 models.
 
+### In main as a special variant (2026-12-02)
+
+Until this date the firmware lived on a branch of its own, an experiment
+beside the ordinary firmware. On 2026-12-02 the owner decided: "merge into
+main. The no-buffer can be a special variant." From that merge
+`arduino/ltp_stream_serial`, `arduino/ltp_stream_esp32` and
+`arduino/libraries/LtpStreamFx` are in `main`.
+
+A special variant means it replaces nothing. The other sketches under
+`arduino/` all take pixel data from the host or the network, and they remain
+what a device runs unless it is given this firmware on purpose: for more
+LEDs than its RAM can hold, or to show patterns with no host sending frames.
+On the network such a device is a sink with controls and no pixel input
+(capability `CAPS_NO_PIXEL_INPUT` on serial, `"pixel_input": false` on WiFi),
+and a route to it is refused. The Teensy 4.0 build is the one that can be
+either, by its `frame_buffer` control.
+
 ## Sources
 
 Cycle counts are my own measurements, made for this report: 35 pattern kernels compiled with avr-gcc 7.3 at `-Os` for the ATmega328P and run in the avr8js simulator, plus an APA102 output sketch built with arduino-cli for `arduino:avr:nano`. They have not been checked on hardware.

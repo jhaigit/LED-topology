@@ -5,6 +5,11 @@ no pixel stream. The device shows its own patterns, chosen and tuned through
 controls. Every pixel is calculated while the frame is being sent, so there
 is no frame buffer.
 
+This is a special variant of the LTP firmware, not a replacement for any of
+it: `ltp_esp32_ring` and `ltp_esp32c3_oled` take a pixel stream and are what
+an ESP32 runs unless it is to have more LEDs than its RAM holds, or to show
+patterns with no host sending frames.
+
 Patterns and controls are listed in
 [libraries/LtpStreamFx/README.md](../libraries/LtpStreamFx/README.md).
 The serial version, for Arduino, Teensy 3.2 and Teensy 4.0, is `ltp_stream_serial`.

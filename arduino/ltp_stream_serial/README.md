@@ -7,6 +7,11 @@ the frame is being sent, so there is no frame buffer and the pixel count is
 not limited by RAM: the same 2 KB Nano that holds 80 pixels in
 `ltp_328p_dual` drives 1000 here.
 
+This is a special variant of the LTP firmware, not a replacement for any of
+it: the other sketches under `arduino/` take pixel data and are what a device
+runs unless it is to have more LEDs than its RAM holds, or to show patterns
+with no host sending frames.
+
 The Teensy 4.0 build can also work the ordinary way, with a frame buffer, and
 then takes pixel data as well: its `frame_buffer` control switches between
 the two. See [Stream or frame buffer](#stream-or-frame-buffer-teensy-40).
