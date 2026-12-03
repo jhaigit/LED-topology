@@ -20,6 +20,7 @@
 
 #include <Preferences.h>
 #include <esp_random.h>
+#include <esp_rom_sys.h>
 #include <esp_system.h>
 #include <esp_task_wdt.h>
 #include "config.h"
@@ -68,6 +69,10 @@ static bool savePending = false;
 static uint32_t saveDueMs = 0;
 static bool advertised = false;
 static esp_reset_reason_t resetReason = ESP_RST_UNKNOWN;
+// The chip's own code for the last restart (soc/reset_reasons.h). The core
+// folds several of these into one reason, and some into none: shown beside
+// the reason so that a restart nobody saw can still be told apart afterwards.
+static int resetChipCode = 0;
 
 // Control messages answered in one pass through loop(), so that a talkative
 // connection cannot hold the sensor up.
@@ -173,8 +178,17 @@ static const char* resetReasonText() {
         case ESP_RST_BROWNOUT:  return "supply voltage dropped";
         case ESP_RST_USB:       return "USB";
         case ESP_RST_EXT:       return "reset pin";
-        default:                return "other";
+        case ESP_RST_INT_WDT:   return "interrupt watchdog: interrupts were held off too long";
+        case ESP_RST_WDT:       return "a watchdog of the chip's own, not loop()'s";
+        default:                return "not identified";
     }
+}
+
+// "Last restart: ..." for the console: the reason in words, then the core's
+// number for it and the chip's code.
+static void printResetReason() {
+    console.printf("Last restart: %s (reason %d, chip code 0x%02X)\r\n",
+                   resetReasonText(), (int)resetReason, (unsigned)resetChipCode);
 }
 
 // ============================================================================
@@ -340,7 +354,7 @@ void UsbTerminal::cmdInfo() {
     console.printf("Firmware: %s %s\r\n", FIRMWARE_NAME, FIRMWARE_VERSION_TEXT);
     console.printf("Git: %s  Build: %s\r\n", GIT_COMMIT, BUILD_DATE);
     console.printf("Uptime: %lu sec\r\n", (unsigned long)(now / 1000));
-    console.printf("Last restart: %s\r\n", resetReasonText());
+    printResetReason();
     console.printf("WiFi SSID: %s\r\n", deviceConfig.wifiSsid);
     if (net.isWifiConnected()) {
         IPAddress ip = net.getIP();
@@ -460,9 +474,10 @@ void setup() {
 #endif
 
     resetReason = esp_reset_reason();
+    resetChipCode = (int)esp_rom_get_reset_reason(0);
     console.println();
     console.println("LTP ToF Source starting...");
-    console.printf("Last restart: %s\r\n", resetReasonText());
+    printResetReason();
 
     loadSettings();
     tofRangeReset(rangeTracker);

@@ -95,10 +95,14 @@ class Board:
     """
 
     def __init__(self, exe, nvs, start=None, reset_reason=None, clock_start=None,
-                 speed=DEFAULT_SPEED):
+                 speed=DEFAULT_SPEED, tcp_port=None):
+        """tcp_port: the control channel's port, for a board that restarts and
+        must be found where it was; otherwise any free one."""
         commands = [f"speed {speed}"] + ([start] if start else [])
         env = dict(os.environ, TOF_HOST_NVS=str(nvs), TOF_HOST_START=";".join(commands))
         env.pop("TOF_HOST_TCP_PORT", None)
+        if tcp_port is not None:
+            env["TOF_HOST_TCP_PORT"] = str(tcp_port)
         if reset_reason:
             env["TOF_HOST_RESET_REASON"] = reset_reason
         if clock_start is not None:

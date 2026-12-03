@@ -227,6 +227,18 @@ the name and WiFi.
   closes, so a controller that crashes does not leave frames going nowhere.
   A peer that vanished without closing (power cut, cable pulled) is found by
   TCP keep-alive within about 25 s.
+- **After a restart there are no subscribers.** The board keeps no list of
+  them over a restart; whoever wants its frames has to subscribe again. It is
+  back on the network within seconds and says no goodbye first, so discovery
+  never shows it as gone. The controller notices by the control connection it
+  subscribed on, which it keeps alive (`libltp.transport`: a probe after 5 s
+  of silence), and makes the route again: a few seconds after the board is
+  back. A controller from before 2026-12-03 does not, and shows the route as
+  active with nothing arriving until the route is disabled and enabled.
+- **Why it restarted.** `info` and the first lines after a start say
+  `Last restart:` with the cause in words, the core's number for it and the
+  chip's own code (`soc/reset_reasons.h` in the ESP32 core), for the causes
+  the words do not tell apart.
 - **No frames, no pictures.** The device sends a picture for each frame the
   sensor delivers and nothing otherwise. With the sensor missing, a
   controller's route shows its "No data received" warning and `sensor_status`
@@ -311,7 +323,39 @@ What that shows:
 - A controller subscribes and is sent every frame: one stream, no packet
   refused by the network.
 
+Later the same day the picture at the sink had stopped while the controller
+still showed the route as active. `info` on the board:
+
+```
+Uptime: 5946 sec
+Last restart: other
+Control Port: 5000 (TCP), 0 connection(s) open
+Frames: 90113 (90113 by INT, 0 by polling), 15 per second
+Read errors: 0  Stalls: 0  Starts: 1
+Packets: 0 sent, 0 failed
+No subscribers
+```
+
+What that shows:
+
+- The board had restarted with nobody watching, 99 minutes before, and has
+  ranged without an error since.
+- The controller had not subscribed again: nothing told it the board had
+  been away. Fixed in the controller (see [How it behaves](#how-it-behaves));
+  `tests/test_controller/test_route_source_restart.py` and
+  `test_a_route_gets_its_picture_back_after_the_board_restarts` hold it.
+- Why the board restarted is not known. "other" was all the firmware said
+  for six causes. By the core's own table (read from its
+  `esp_reset_reason_init`, core 3.3.6) it was not power-on, the reset over
+  USB, a brown-out, a crash that reported itself, or the loop's watchdog:
+  each of those has its own words. What is left is the interrupt watchdog,
+  one of the chip's own watchdogs (RTC, super), or a cause the core does not
+  identify. The firmware now names the first two and prints the chip's code
+  with every cause, so the next one can be told.
+
 ## Not verified
+
+- **Why it restarted on 2026-12-03**, as above, and whether it will again.
 
 - **The carrier.** Which one it is, and what its regulator and pull-ups are.
   The supply at the sensor has not been measured; that it ranges shows the

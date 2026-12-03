@@ -53,7 +53,8 @@
 // Environment:
 //   TOF_HOST_NVS            file that stands in for the flash settings store
 //   TOF_HOST_TCP_PORT       port for the control channel (default: any free one)
-//   TOF_HOST_RESET_REASON   "wdt" or "sw": what the firmware is told restarted it
+//   TOF_HOST_RESET_REASON   what the firmware is told restarted it: "wdt", "sw",
+//                           "int_wdt", "rtc_wdt", "unknown" (default: power-on)
 //   TOF_HOST_CLOCK_START    what millis() starts at (default 0)
 //   TOF_HOST_START          harness commands to carry out before the firmware
 //                           starts, without the '!', separated by ';'

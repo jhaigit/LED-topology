@@ -1213,6 +1213,23 @@ async def test_a_reboot_asked_for_does_not_hold_the_sensor_off(launch):
     assert "Last restart: reboot asked for" in board.console
 
 
+@pytest.mark.parametrize("reset_reason, said", [
+    (None, "power-on (reason 1, chip code 0x01)"),
+    ("sw", "reboot asked for (reason 3, chip code 0x0C)"),
+    ("int_wdt", "interrupt watchdog: interrupts were held off too long (reason 5, chip code 0x08)"),
+    ("rtc_wdt", "a watchdog of the chip's own, not loop()'s (reason 7, chip code 0x09)"),
+    ("unknown", "not identified (reason 0, chip code 0x13)"),
+])
+def test_the_last_restart_is_told_apart(launch, reset_reason, said):
+    """On 2026-12-03 the board restarted with nobody watching and said "Last
+    restart: other", which six different causes shared. Each cause the core
+    reports now has its words, and every one its numbers: the core's reason
+    and the chip's own code, which tells apart what the core does not."""
+    board = launch(reset_reason=reset_reason)
+    assert f"Last restart: {said}\r\n" in board.console
+    assert f"Last restart: {said}\r\n" in board.type("info", until="Type 'zones'")
+
+
 # ----------------------------------------------------------------------------
 # The network going wrong
 # ----------------------------------------------------------------------------
@@ -1380,6 +1397,58 @@ async def test_the_controller_routes_it_to_a_sink(board):
         # The route ended: the device was told, and has stopped sending.
         assert "No subscribers" in board.type("info", until="Type 'zones'")
         assert await sink.frames.silent(board, 1000)
+
+
+async def test_a_route_gets_its_picture_back_after_the_board_restarts(launch):
+    """Seen on the board on 2026-12-03: it had restarted, its `info` said "No
+    subscribers", and the controller's route to the sink was still shown as
+    active with nothing arriving. The board forgets its subscribers when it
+    restarts, and is back before discovery can miss it: the controller has to
+    notice by the connection it subscribed on, and subscribe again."""
+    board = launch()
+    records = advertised(board)
+    controller = Controller()
+    async with StandInSink() as sink:
+        controller._on_device_discovered(DiscoveredDevice(
+            name="vl53l5cx-tof", service_type=SERVICE_TYPE_SOURCE, host=HOST, port=board.port,
+            device_id=uuid.UUID(records["id"]), display_name=records["name"],
+            description=records["desc"], properties=records, addresses=[HOST]), True)
+        controller._on_device_discovered(DiscoveredDevice(
+            name="panel", service_type=SERVICE_TYPE_SINK, host=HOST, port=sink.port,
+            device_id=uuid.uuid4(), display_name="Panel", description="",
+            properties={"dim": "8x8"}, addresses=[HOST]), True)
+        source = controller.get_source(records["id"])
+        async with asyncio.timeout(5.0):
+            while not source.control_values:
+                await asyncio.sleep(0.02)
+        # A picture that can be read back as zones (see zones_shown).
+        assert await controller.set_device_control(source, "palette", "grayscale")
+        assert await controller.set_device_control(source, "auto_range", False)
+        assert await controller.set_device_control(source, "range_max", RANGE_LIMIT_MM)
+
+        engine = RoutingEngine(controller)
+        route = engine.create_route("tof to panel", source.id, controller.get_sink("panel").id)
+        await engine.start()
+        try:
+            await sink.frames.picture()
+            assert route.status == RouteStatus.CONNECTED
+
+            board.type("reboot")
+            assert board.wait_exit() == EXIT_RESTART
+            again = launch(nvs=board.nvs, reset_reason="sw", tcp_port=board.port, start="scene ramp")
+            assert "No subscribers" in again.type("info", until="Type 'zones'")
+
+            # The route's watch loop comes round every second and its first
+            # new attempt follows 2 s later.
+            async with asyncio.timeout(10.0):
+                while "running," not in again.type("info", until="Type 'zones'"):
+                    await asyncio.sleep(0.2)
+            picture = await sink.frames.picture()
+            assert (zones_shown(picture) == sensor_view()).all()
+            assert route.status == RouteStatus.CONNECTED and route.error_message is None
+            assert re.search(r"running, \d+ sent, 0 failed", again.type("info", until="Type 'zones'"))
+        finally:
+            await engine.stop()
 
 
 # ----------------------------------------------------------------------------
