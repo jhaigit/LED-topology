@@ -234,6 +234,10 @@ Anything where a pixel's next value depends on its own or its neighbours' last v
 
 ## What this means for the LED-topology firmware
 
+*Decided 2026-12-02: none of this is to be done to the existing sketches.
+No-buffer firmware is kept in separate special variants; see "In main as a
+special variant" below.*
+
 All five local modes in `ltp_328p_dual` can be regenerated without `pixelBuffer`, which would lift the 80-LED limit for local modes. Frames sent by the host still need the buffer.
 
 | Local mode | Today | Streamed form | Cycles per pixel |
@@ -336,6 +340,32 @@ On the network such a device is a sink with controls and no pixel input
 (capability `CAPS_NO_PIXEL_INPUT` on serial, `"pixel_input": false` on WiFi),
 and a route to it is refused. The Teensy 4.0 build is the one that can be
 either, by its `frame_buffer` control.
+
+The owner then drew the line, the same day: "no LED builds need to have a
+no-buffer mode [except] new special variants, such as the latest Teensy 4.0
+matrix. There can be such special variants for other processors, but those
+are separate from old set (ring, dual, pwm, etc.)." So:
+
+- **The old set stays as it is.** `ltp_esp32_ring`, `ltp_esp32c3_oled`,
+  `ltp_328p_dual`, `ltp_328p_pwm`, `ltp_serial_v2`, `ltp_apa102_strip` and
+  `ltp_octo_v2` get no no-buffer mode. What this report proposed for them
+  under "What this means for the LED-topology firmware" - regenerating the
+  local modes of `ltp_328p_dual` without its buffer, one set of per-pixel
+  pattern functions shared with the buffered boards - is not to be done.
+- **No-buffer firmware is a sketch of its own.** `ltp_stream_serial` is the
+  one for the Teensy 4.0 matrix, and builds for the ATmega328P and the
+  Teensy 3.2 too; `ltp_stream_esp32` is the one for the ESP32. A variant for
+  another processor is added the same way, beside the old set and not
+  inside it.
+- **The check.** `tests/test_firmware/test_special_variants.py` lists the
+  special variants and fails if any other sketch picks up the pattern
+  engine, the no-pixel-input capability or the parser option that skips
+  pixel frames.
+
+The two sets share one piece of code, the `LtpProtocol` library. What this
+firmware added to it is a capability bit and a parser option that stays off
+unless a sketch turns it on; the merge changed no file of the old set, and
+the five of its sketches that use the library compile as before.
 
 ## Sources
 

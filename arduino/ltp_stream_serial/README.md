@@ -10,7 +10,10 @@ not limited by RAM: the same 2 KB Nano that holds 80 pixels in
 This is a special variant of the LTP firmware, not a replacement for any of
 it: the other sketches under `arduino/` take pixel data and are what a device
 runs unless it is to have more LEDs than its RAM holds, or to show patterns
-with no host sending frames.
+with no host sending frames. Those sketches get no no-buffer mode: working
+without a buffer stays in special variants like this one, each a sketch of
+its own (owner, 2026-12-02; checked by
+`tests/test_firmware/test_special_variants.py`).
 
 The Teensy 4.0 build can also work the ordinary way, with a frame buffer, and
 then takes pixel data as well: its `frame_buffer` control switches between
@@ -486,6 +489,10 @@ DMA from a frame buffer, is new here.
 | Teensy 3.2 | The pattern engine as its compiler builds it, in a CPU emulator: frames equal the host build's | `pytest tests/test_firmware/test_stream_fx_arm.py` |
 | Teensy 4.0 | The same, plus instructions per pixel against the pixel time, plus the WS2812 driver against a model of the UART | `pytest tests/test_firmware` |
 | Teensy 4.0, `frame_buffer` | The whole sketch built for the host with a stand-in for the board, driven through the protocol: switching, pixel commands, errors, stored settings. The frame buffer against the wiring table | `pytest tests/test_firmware/test_stream_host.py tests/test_firmware/test_frame_buffer.py` |
+
+`pytest tests/test_firmware/test_special_variants.py` is about no board: it
+reads the sources of every sketch and fails if one that is not a special
+variant has taken up any of the no-buffer code.
 
 The emulator tests need the Teensy core (`make setup-teensy`) and the Unicorn
 CPU emulator (`pip install unicorn`); they are skipped without them. Only the

@@ -8,7 +8,10 @@ is no frame buffer.
 This is a special variant of the LTP firmware, not a replacement for any of
 it: `ltp_esp32_ring` and `ltp_esp32c3_oled` take a pixel stream and are what
 an ESP32 runs unless it is to have more LEDs than its RAM holds, or to show
-patterns with no host sending frames.
+patterns with no host sending frames. Those sketches get no no-buffer mode:
+working without a buffer stays in special variants like this one, each a
+sketch of its own (owner, 2026-12-02; checked by
+`tests/test_firmware/test_special_variants.py`).
 
 Patterns and controls are listed in
 [libraries/LtpStreamFx/README.md](../libraries/LtpStreamFx/README.md).
