@@ -353,6 +353,39 @@ What that shows:
   identify. The firmware now names the first two and prints the chip's code
   with every cause, so the next one can be told.
 
+Later still, with the board on the new firmware and the controller on the new
+code, the owner typed `reboot` at the console while the route was active:
+"seems to work, data after reboot". From the console (the network's name, the
+device's id and the addresses left out):
+
+```
+Rebooting...
+rst:0xc (SW_CPU),boot:0x7f (SPI_FAST_FLASH_BOOT)
+Last restart: reboot asked for (reason 3, chip code 0x0C)
+Sensor: started in 2698 ms
+Sensor: ranging 8x8 at 15 Hz
+mDNS: Started as vl53l5cx-tof.local, service _ltp-source._tcp
+WiFi: Client 0 connected from <controller> (1 open)
+WiFi: Client 0 disconnected
+WiFi: Client 0 connected from <controller> (1 open)
+WiFi: Client 1 connected from <controller> (2 open)
+WiFi: Client 1 disconnected
+```
+
+What that shows:
+
+- The route comes back by itself. Once the board is on the network again the
+  controller opens a control connection and keeps it, and the picture is
+  back at the sink. The two connections that open and close fit the
+  controller reading the device's capabilities and controls, which it does
+  on a connection of its own for any source it finds (`_fetch_device_info`);
+  the console does not say what a connection was used for. How long the
+  picture was away was not timed.
+- The cause of a restart is printed in its new form on the board. The chip's
+  code in it is the one the chip's ROM prints itself (`rst:0xc`), and the
+  line is the one the PC test expects for this cause.
+- The sensor took 2.7 s to start.
+
 ## Not verified
 
 - **Why it restarted on 2026-12-03**, as above, and whether it will again.
@@ -362,7 +395,8 @@ What that shows:
   supply is enough to run, not that it is inside ST's limits. INT working
   says nothing of a pull-up on the carrier: the firmware turns on the
   ESP32's own.
-- **Sensor timing.** How long a start and a frame read take on the board.
+- **Sensor timing.** How long a frame read takes on the board. A start took
+  2698 ms the one time it was noted (2026-12-03).
 - **Which way up the picture is.** The default follows SparkFun's example.
 - **4 x 4, and 60 Hz.** Whether the loop keeps up with reads, WiFi and
   several subscribers at that rate has only been run on the PC.
