@@ -97,7 +97,7 @@ def resolve_web_security(
             args.tls_cert or tls_config.get("cert", config_dir / "web-cert.pem")
         ).expanduser()
         key = Path(args.tls_key or tls_config.get("key", config_dir / "web-key.pem")).expanduser()
-        ensure_self_signed_cert(cert, key)
+        ensure_self_signed_cert(cert, key, extra_names=tls_config.get("san", []) or [])
         ssl_context = (str(cert), str(key))
 
     # Reading system state is open by default (no login to view); set
@@ -300,14 +300,17 @@ async def run_controller(
                 fleet_identity=fleet_identity,
             )
 
+            from ltp_controller.web.server import ControllerWSGIServer
+
+            # Not app.run(): Werkzeug's own server does TLS handshakes on its
+            # accept thread, so one stalled client froze the UI for everyone
+            # (see web/server.py).
+            web_server = ControllerWSGIServer(
+                web_host, web_port, app, ssl_context=web_ssl_context
+            )
+
             def run_web() -> None:
-                app.run(
-                    host=web_host,
-                    port=web_port,
-                    threaded=True,
-                    use_reloader=False,
-                    ssl_context=web_ssl_context,
-                )
+                web_server.serve_forever()
 
             web_thread = threading.Thread(target=run_web, daemon=True)
             web_thread.start()

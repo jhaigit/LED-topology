@@ -48,7 +48,7 @@
 <!-- System Graph -->
 <section class="panel">
     <h2>System Graph</h2>
-    <p class="graph-hint">Drag ports to connect. Click nodes for details. Click cables to edit routes.</p>
+    <p class="graph-hint">Drag from a source port to a sink port to connect. Click a node for details, a cable to select it, double-click (double-tap) a cable to edit. Right-click or long-press for more.</p>
     <div id="graph-container" style="background: var(--bg-primary); border: 1px solid var(--border); border-radius: 4px;">
         <canvas id="dashboardGraph"></canvas>
     </div>
@@ -1724,8 +1724,10 @@ function showCtxMenu(x, y, html) {
     ctxMenu.style.top = y + 'px';
     // Keep menu on screen
     const rect = ctxMenu.getBoundingClientRect();
-    if (rect.right > window.innerWidth) ctxMenu.style.left = (x - rect.width) + 'px';
-    if (rect.bottom > window.innerHeight) ctxMenu.style.top = (y - rect.height) + 'px';
+    // Flip left/up when it would overflow, but never off the other edge
+    // (a phone is often narrower than the menu is wide past the finger).
+    if (rect.right > window.innerWidth) ctxMenu.style.left = Math.max(4, Math.min(x - rect.width, window.innerWidth - rect.width - 4)) + 'px';
+    if (rect.bottom > window.innerHeight) ctxMenu.style.top = Math.max(4, Math.min(y - rect.height, window.innerHeight - rect.height - 4)) + 'px';
 }
 
 async function getVSTypes() {

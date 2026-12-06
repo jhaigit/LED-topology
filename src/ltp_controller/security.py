@@ -412,16 +412,101 @@ def ensure_secret_key(config_dir: Path | None = None) -> bytes:
     return key
 
 
-def ensure_self_signed_cert(cert_path: Path, key_path: Path) -> None:
-    """Generate a self-signed certificate pair if it does not exist yet."""
-    if cert_path.exists() and key_path.exists():
-        return
+# The CN our own generator writes. A certificate carrying it (and issued by
+# itself) is ours to replace; any other certificate the operator supplied is
+# never touched.
+SELF_SIGNED_CN = "ltp-controller"
+SELF_SIGNED_VALID_DAYS = 3650
+
+
+def local_cert_names(extra: list[str] | tuple[str, ...] = ()) -> tuple[set[str], set[str]]:
+    """The DNS names and IP addresses a browser may use to reach this host.
+
+    Returns (dns_names, ip_strings). Covers loopback, the hostname, its mDNS
+    ``.local`` form, the FQDN, every address the hostname resolves to and the
+    address of the default route (a phone on the LAN types that one). ``extra``
+    entries (``web.tls.san``) are sorted into DNS names or IPs.
+    """
+    import socket
+
+    dns: set[str] = {"localhost"}
+    ips: set[str] = {"127.0.0.1", "::1"}
+    hostname = socket.gethostname()
+    if hostname and hostname != "localhost":
+        short = hostname.split(".")[0]
+        dns.update({hostname, short, f"{short}.local"})
+        try:
+            fqdn = socket.getfqdn()
+            if fqdn and "." in fqdn and fqdn != "localhost":
+                dns.add(fqdn)
+        except OSError:
+            pass
+        try:
+            for info in socket.getaddrinfo(hostname, None):
+                ips.add(info[4][0].split("%")[0])
+        except OSError:
+            pass
+    # The default-route address: connect() on UDP sends nothing, it only
+    # picks the interface the kernel would use.
+    for family, probe in ((socket.AF_INET, "192.0.2.1"), (socket.AF_INET6, "2001:db8::1")):
+        try:
+            with socket.socket(family, socket.SOCK_DGRAM) as s:
+                s.connect((probe, 9))
+                ips.add(s.getsockname()[0].split("%")[0])
+        except OSError:
+            pass
+    for name in extra:
+        name = str(name).strip()
+        if not name:
+            continue
+        try:
+            ips.add(str(ipaddress.ip_address(name)))
+        except ValueError:
+            dns.add(name)
+    # 127.0.1.1 (Debian's /etc/hosts alias) is harmless but useless to a client.
+    ips.discard("127.0.1.1")
+    return dns, ips
+
+
+def _cert_names(cert: Any) -> tuple[set[str], set[str]]:
+    from cryptography import x509
+
+    try:
+        san = cert.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+    except x509.ExtensionNotFound:
+        return set(), set()
+    return (
+        set(san.get_values_for_type(x509.DNSName)),
+        {str(ip) for ip in san.get_values_for_type(x509.IPAddress)},
+    )
+
+
+def _is_our_self_signed(cert: Any) -> bool:
+    from cryptography.x509.oid import NameOID
+
+    cns = cert.subject.get_attributes_for_oid(NameOID.COMMON_NAME)
+    return bool(cns) and cns[0].value == SELF_SIGNED_CN and cert.subject == cert.issuer
+
+
+def ensure_self_signed_cert(
+    cert_path: Path, key_path: Path, extra_names: list[str] | tuple[str, ...] = ()
+) -> bool:
+    """Generate a self-signed certificate pair if needed. Returns True if written.
+
+    An existing certificate is kept unless it is one this function made and
+    it no longer names every local hostname/address (the host got a new IP,
+    or it predates the wider SAN list) — then it is reissued, and browsers
+    will ask to accept the new one once. Operator-supplied certificates are
+    never replaced.
+    """
     try:
         from cryptography import x509
         from cryptography.hazmat.primitives import hashes, serialization
         from cryptography.hazmat.primitives.asymmetric import ec
         from cryptography.x509.oid import NameOID
     except ImportError as e:
+        if cert_path.exists() and key_path.exists():
+            return False
         raise SecurityConfigError(
             "TLS is enabled but no certificate exists and the 'cryptography' "
             "package is not installed to generate one. Install it "
@@ -429,17 +514,29 @@ def ensure_self_signed_cert(cert_path: Path, key_path: Path) -> None:
         ) from e
 
     import datetime
-    import socket
+
+    want_dns, want_ips = local_cert_names(extra_names)
+
+    if cert_path.exists() and key_path.exists():
+        try:
+            existing = x509.load_pem_x509_certificate(cert_path.read_bytes())
+        except ValueError:
+            return False  # not ours to judge
+        if not _is_our_self_signed(existing):
+            return False
+        have_dns, have_ips = _cert_names(existing)
+        missing = (want_dns - have_dns) | (want_ips - have_ips)
+        if not missing:
+            return False
+        logger.warning(
+            f"Reissuing self-signed TLS certificate {cert_path}: it does not name "
+            f"{', '.join(sorted(missing))}. Browsers will ask to accept the new one."
+        )
 
     key = ec.generate_private_key(ec.SECP256R1())
-    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "ltp-controller")])
-    san_entries: list[x509.GeneralName] = [
-        x509.DNSName("localhost"),
-        x509.IPAddress(ipaddress.ip_address("127.0.0.1")),
-    ]
-    hostname = socket.gethostname()
-    if hostname and hostname != "localhost":
-        san_entries.append(x509.DNSName(hostname))
+    name = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, SELF_SIGNED_CN)])
+    san_entries: list[x509.GeneralName] = [x509.DNSName(d) for d in sorted(want_dns)]
+    san_entries += [x509.IPAddress(ipaddress.ip_address(i)) for i in sorted(want_ips)]
     now = datetime.datetime.now(datetime.timezone.utc)
     cert = (
         x509.CertificateBuilder()
@@ -448,8 +545,9 @@ def ensure_self_signed_cert(cert_path: Path, key_path: Path) -> None:
         .public_key(key.public_key())
         .serial_number(x509.random_serial_number())
         .not_valid_before(now - datetime.timedelta(days=1))
-        .not_valid_after(now + datetime.timedelta(days=3650))
+        .not_valid_after(now + datetime.timedelta(days=SELF_SIGNED_VALID_DAYS))
         .add_extension(x509.SubjectAlternativeName(san_entries), critical=False)
+        .add_extension(x509.BasicConstraints(ca=False, path_length=None), critical=True)
         .sign(key, hashes.SHA256())
     )
 
@@ -464,6 +562,7 @@ def ensure_self_signed_cert(cert_path: Path, key_path: Path) -> None:
     )
     cert_path.write_bytes(cert.public_bytes(serialization.Encoding.PEM))
     logger.info(f"Generated self-signed TLS certificate at {cert_path}")
+    return True
 
 
 # ---------------------------------------------------------------------------

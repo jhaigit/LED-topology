@@ -219,3 +219,48 @@ class TestFirstRunArtifacts:
         before = cert.read_bytes()
         ensure_self_signed_cert(cert, key)  # idempotent
         assert cert.read_bytes() == before
+
+    def test_self_signed_cert_names_this_host(self, tmp_path, monkeypatch):
+        import socket
+
+        from cryptography import x509
+
+        monkeypatch.setattr(socket, "gethostname", lambda: "block")
+        cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+        ensure_self_signed_cert(cert, key, extra_names=["10.9.8.7", "ltp.example"])
+        c = x509.load_pem_x509_certificate(cert.read_bytes())
+        san = c.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
+        dns = set(san.get_values_for_type(x509.DNSName))
+        ips = {str(i) for i in san.get_values_for_type(x509.IPAddress)}
+        assert {"localhost", "block", "block.local", "ltp.example"} <= dns
+        assert {"127.0.0.1", "10.9.8.7"} <= ips
+
+    def test_own_cert_reissued_when_a_name_is_missing(self, tmp_path):
+        cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+        ensure_self_signed_cert(cert, key)
+        before = cert.read_bytes()
+        assert ensure_self_signed_cert(cert, key, extra_names=["10.9.8.7"]) is True
+        assert cert.read_bytes() != before
+        assert ensure_self_signed_cert(cert, key, extra_names=["10.9.8.7"]) is False
+
+    def test_operator_cert_never_replaced(self, tmp_path):
+        import datetime
+
+        from cryptography import x509
+        from cryptography.hazmat.primitives import hashes, serialization
+        from cryptography.hazmat.primitives.asymmetric import ec
+        from cryptography.x509.oid import NameOID
+
+        k = ec.generate_private_key(ec.SECP256R1())
+        n = x509.Name([x509.NameAttribute(NameOID.COMMON_NAME, "operator")])
+        now = datetime.datetime.now(datetime.timezone.utc)
+        c = (
+            x509.CertificateBuilder().subject_name(n).issuer_name(n).public_key(k.public_key())
+            .serial_number(1).not_valid_before(now).not_valid_after(now + datetime.timedelta(days=1))
+            .sign(k, hashes.SHA256())
+        )
+        cert, key = tmp_path / "c.pem", tmp_path / "k.pem"
+        cert.write_bytes(c.public_bytes(serialization.Encoding.PEM))
+        key.write_bytes(b"x")
+        assert ensure_self_signed_cert(cert, key, extra_names=["10.9.8.7"]) is False
+        assert cert.read_bytes() == c.public_bytes(serialization.Encoding.PEM)
