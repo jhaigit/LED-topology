@@ -12,6 +12,7 @@ sudo apt install -y python3-venv git
 sudo useradd -m -s /usr/sbin/nologin ltp     # if the account doesn't exist
 sudo usermod -aG dialout ltp                  # serial-sink host only
 sudo usermod -aG i2c ltp                       # thermal-source host only
+sudo usermod -aG bluetooth ltp                 # radar-source host only
 # thermal host also needs I2C enabled: raspi-config -> Interface Options -> I2C
 ```
 
@@ -27,6 +28,8 @@ python3 -m venv venv
 venv/bin/pip install -e ".[controller,serial]"
 # on a thermal-sensor host, include the thermal extra:
 #   venv/bin/pip install -e ".[thermal]"
+# on a radar (LD2410C, Bluetooth) host, the radar extra:
+#   venv/bin/pip install -e ".[radar]"
 ```
 
 ## Controller configuration
@@ -68,15 +71,34 @@ i2cdetect -y 1        # expect 0x69 (or 0x68 with AD_SELECT low)
 venv/bin/ltp-thermal-source            # Ctrl-C after it advertises
 ```
 
+## Radar source configuration
+
+No config file — options are CLI flags on `ExecStart` in
+`ltp-radar-source.service` (`--address` to pin one radar, `--dimensions` 60 or
+16x16, `--mode presence|distance|gates`, `--max-range`, `--password` if it was
+changed from the factory `HiLink`; `--sink host:port` as for the thermal
+source). The host needs a Bluetooth adapter and `bluetoothd` running. Close
+the HLKRadarTool app on any phone first: a BLE peripheral like this one
+usually takes one connection at a time (not yet checked on the radar). Find the radar and watch its reports before starting the service:
+
+```bash
+venv/bin/ltp-radar-source --scan       # lists HLK-LD2410_xxxx with address and RSSI
+venv/bin/ltp-radar-source --monitor -a AA:BB:CC:DD:EE:FF   # Ctrl-C to stop
+```
+
+See `src/ltp_radar_source/README.md`.
+
 ## Enable the services (admin)
 
 ```bash
 sudo cp deploy/ltp-controller.service deploy/ltp-serial-sink-fleet.service \
-        deploy/ltp-thermal-source.service /etc/systemd/system/
+        deploy/ltp-thermal-source.service deploy/ltp-radar-source.service \
+        /etc/systemd/system/
 sudo systemctl daemon-reload
 sudo systemctl enable --now ltp-controller
 sudo systemctl enable --now ltp-serial-sink-fleet   # serial hosts only
 sudo systemctl enable --now ltp-thermal-source       # thermal-sensor hosts only
+sudo systemctl enable --now ltp-radar-source         # radar (LD2410C) hosts only
 journalctl -u ltp-controller -f
 ```
 

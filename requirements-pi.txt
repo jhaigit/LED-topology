@@ -1,2 +1,4 @@
 # Pi-specific dependencies
 smbus2>=0.4.0
+# LD2410C radar source (Bluetooth LE)
+bleak>=0.21.0

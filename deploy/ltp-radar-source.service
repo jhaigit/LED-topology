@@ -1,0 +1,30 @@
+[Unit]
+Description=LTP Radar Source (HLK-LD2410C over Bluetooth LE -> LTP source)
+Documentation=https://github.com/jhaigit/LED-topology
+After=network-online.target bluetooth.target
+Wants=network-online.target bluetooth.target
+
+[Service]
+User=ltp
+Group=ltp
+# bluetooth lets the account talk to BlueZ over D-Bus (Debian's
+# /etc/dbus-1/system.d/bluetooth.conf allows that group).
+SupplementaryGroups=bluetooth
+# Defaults find the first radar advertising as HLK-LD2410* and advertise the
+# source for the controller to route. Customize inline (e.g. --address
+# AA:BB:CC:DD:EE:FF, --dimensions 60 or 16x16, --mode presence|distance|gates,
+# --max-range 6, --password ..., or --sink host:port).
+ExecStart=/home/ltp/LED-topology/venv/bin/ltp-radar-source
+Restart=on-failure
+RestartSec=5
+
+# Hardening: the source needs no privileges and writes nothing to $HOME.
+# BlueZ is reached over the system D-Bus socket, which these settings leave
+# reachable.
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=full
+ProtectHome=read-only
+
+[Install]
+WantedBy=multi-user.target
