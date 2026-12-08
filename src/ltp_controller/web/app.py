@@ -2234,6 +2234,12 @@ def create_app(
         """Rules management page."""
         # Serialize objects to dicts for JSON in template
         sinks_data = [{"id": s.id, "name": s.name} for s in controller.sinks]
+        # Rules can fire on inputs of sinks and of sources.
+        input_devices = {
+            "sinks": sinks_data,
+            "sources": [{"id": s.id, "name": s.name} for s in controller.sources],
+        }
+        device_names = {d["id"]: d["name"] for d in input_devices["sinks"] + input_devices["sources"]}
         routes_data = [{"id": r.id, "name": r.name} for r in router.routes]
         vs_data = [
             {"id": vs.id, "name": vs.name}
@@ -2248,6 +2254,8 @@ def create_app(
             "rules.html",
             rules=rule_engine.rules if rule_engine else [],
             sinks=sinks_data,
+            input_devices=input_devices,
+            device_names=device_names,
             routes=routes_data,
             virtual_sources=vs_data,
             sequences=seq_data,
@@ -2255,26 +2263,59 @@ def create_app(
 
     # ==================== API: Inputs ====================
 
+    def _input_device(device_id: str) -> tuple[str, Any] | None:
+        """("sink" | "source", state) for a device that may have inputs."""
+        sink = controller.get_sink(device_id)
+        if sink:
+            return "sink", sink
+        source = controller.get_source(device_id)
+        if source:
+            return "source", source
+        return None
+
     @app.route("/api/inputs")
     def api_inputs() -> Any:
-        """Get all inputs grouped by sink."""
+        """Get all inputs grouped by device (sinks and sources)."""
         if not input_manager:
             return jsonify({"error": "Input manager not available"}), 503
 
         result = {}
-        for sink_id, inputs in input_manager.get_all_inputs().items():
-            # Get sink name for display
-            sink = controller.get_sink(sink_id)
-            sink_name = sink.name if sink else sink_id
-
-            result[sink_id] = {
-                "sink_id": sink_id,
-                "sink_name": sink_name,
-                "connected": input_manager.is_connected_to_sink(sink_id),
+        for device_id, inputs in input_manager.get_all_inputs().items():
+            found = _input_device(device_id)
+            kind, name = (found[0], found[1].name) if found else ("unknown", device_id)
+            result[device_id] = {
+                "device_id": device_id,
+                "device_kind": kind,
+                "device_name": name,
+                # The sink_* names predate source inputs; kept for old clients.
+                "sink_id": device_id,
+                "sink_name": name,
+                "connected": input_manager.is_connected(device_id),
                 "inputs": [inp.to_dict() for inp in inputs],
             }
 
         return jsonify(result)
+
+    @app.route("/api/devices/<device_id>/inputs")
+    def api_device_inputs(device_id: str) -> Any:
+        """Get inputs for a sink or a source."""
+        if not input_manager:
+            return jsonify({"error": "Input manager not available"}), 503
+
+        found = _input_device(device_id)
+        if not found:
+            return jsonify({"error": "Device not found"}), 404
+        kind, device = found
+        inputs = input_manager.get_inputs_for_device(device_id)
+        return jsonify(
+            {
+                "device_id": device_id,
+                "device_kind": kind,
+                "device_name": device.name,
+                "connected": input_manager.is_connected(device_id),
+                "inputs": [inp.to_dict() for inp in inputs],
+            }
+        )
 
     @app.route("/api/sinks/<sink_id>/inputs")
     def api_sink_inputs(sink_id: str) -> Any:

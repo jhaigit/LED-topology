@@ -20,6 +20,21 @@ Three ways to draw what the radar sees (the "mode" control):
 
 A strip gets the line as is; a matrix repeats it on every row (presence,
 distance) or draws bars (gates).
+
+Whatever the mode, the source also reports inputs the controller's rules can
+fire on (sent only when they change):
+
+  0 presence  true while the radar reports any target (its own decision,
+              so it holds for the radar's no-one duration, 5 s by default)
+  1 moving    true while it reports a moving target
+  2 still     true while it reports a still target
+  3 zone      "none", "near", "middle" or "far": where the target is, by
+              the radar's detection distance against the near_m and far_m
+              controls, with 15 cm of hysteresis at each boundary
+  4 distance  the detection distance in cm (0 with nobody there), sent at
+              most twice a second and only on a 10 cm change
+
+Reports older than STALE_S count as nobody there for the inputs too.
 """
 
 from __future__ import annotations
@@ -27,6 +42,7 @@ from __future__ import annotations
 import logging
 import threading
 import time
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -57,6 +73,20 @@ BLOB_HALF_WIDTH = 0.0625
 MIN_BLOB_LEVEL = 0.25
 # Reports older than this are ignored: the link is down or the radar silent.
 STALE_S = 2.0
+
+# --- Inputs for controller rules ---------------------------------------------
+INPUT_PRESENCE, INPUT_MOVING, INPUT_STILL, INPUT_ZONE, INPUT_DISTANCE = range(5)
+ZONES = ("none", "near", "middle", "far")
+DEFAULT_NEAR_M = 1.0  # nearer than this: "near"
+DEFAULT_FAR_M = 3.0  # this far or farther: "far"
+# A zone is kept until the distance is this far past its boundary, so a
+# person standing on a boundary does not flip the zone with every report
+# (the radar's distance wanders by about 10 cm when nothing moves).
+ZONE_HYSTERESIS_M = 0.15
+# The distance input is a reading for display and logs, not a trigger: it
+# is sent only on a change this big, and at most this often.
+DISTANCE_STEP_CM = 10
+DISTANCE_MIN_INTERVAL_S = 0.5
 
 
 def _hex_rgb(color: str) -> np.ndarray:
@@ -100,6 +130,17 @@ class RadarPattern(Pattern):
         self._static_color: str = p.get("static_color", DEFAULT_STATIC_COLOR).upper()
         self._fade_s: float = float(p.get("fade", DEFAULT_FADE_S))
         self._reverse: bool = bool(p.get("reverse", False))
+        self._near_m: float = float(p.get("near_m", DEFAULT_NEAR_M))
+        self._far_m: float = float(p.get("far_m", DEFAULT_FAR_M))
+
+        # Input state; on_report (BLE thread) and render (source loop) both
+        # update it, so it has its own lock.
+        self._input_lock = threading.Lock()
+        self._set_input: Callable[[int, Any], None] | None = None
+        self._inputs_live = False  # True while inputs reflect a fresh report
+        self._zone = "none"
+        self._distance_sent = 0
+        self._distance_sent_at = 0.0
 
         self._lock = threading.Lock()
         self._report: ld2410.RadarReport | None = None
@@ -128,9 +169,11 @@ class RadarPattern(Pattern):
 
     def on_report(self, report: ld2410.RadarReport) -> None:
         """Called from the BLE thread for every report."""
+        now = time.monotonic()
         with self._lock:
             self._report = report
-            self._report_time = time.monotonic()
+            self._report_time = now
+        self._update_inputs(report, now)
 
     def on_params(self, params: ld2410.RadarParams) -> None:
         """Called from the BLE thread with the radar's gate thresholds."""
@@ -148,6 +191,67 @@ class RadarPattern(Pattern):
                 return None
             return self._report
 
+    # --- inputs ---------------------------------------------------------------
+
+    def get_inputs(self) -> list[dict[str, Any]]:
+        return [
+            {"name": "presence", "type": "motion", "value": False},
+            {"name": "moving", "type": "motion", "value": False},
+            {"name": "still", "type": "motion", "value": False},
+            {"name": "zone", "type": "zone", "value": "none"},
+            {"name": "distance", "type": "analog", "value": 0},
+        ]
+
+    def attach_inputs(self, set_input: Callable[[int, Any], None]) -> None:
+        self._set_input = set_input
+
+    def _update_inputs(self, report: ld2410.RadarReport | None, now: float) -> None:
+        set_input = self._set_input
+        with self._input_lock:
+            self._inputs_live = report is not None
+            moving = report is not None and report.moving
+            still = report is not None and report.static
+            present = moving or still
+            distance_cm = report.detection_distance_cm if present else 0
+            self._zone = self._zone_for(distance_cm / 100.0) if present else "none"
+
+            send_distance = (
+                distance_cm == 0
+                or self._distance_sent == 0
+                or (
+                    abs(distance_cm - self._distance_sent) >= DISTANCE_STEP_CM
+                    and now - self._distance_sent_at >= DISTANCE_MIN_INTERVAL_S
+                )
+            )
+            if send_distance and distance_cm != self._distance_sent:
+                self._distance_sent = distance_cm
+                self._distance_sent_at = now
+            zone, distance = self._zone, self._distance_sent
+
+        if set_input is None:
+            return
+        set_input(INPUT_PRESENCE, present)
+        set_input(INPUT_MOVING, moving)
+        set_input(INPUT_STILL, still)
+        set_input(INPUT_ZONE, zone)
+        set_input(INPUT_DISTANCE, distance)
+
+    def _zone_for(self, metres: float) -> str:
+        """The zone for a distance, keeping the current zone near its edges."""
+        bounds = {
+            "near": (float("-inf"), self._near_m),
+            "middle": (self._near_m, self._far_m),
+            "far": (self._far_m, float("inf")),
+        }
+        if self._zone in bounds:
+            lo, hi = bounds[self._zone]
+            if lo - ZONE_HYSTERESIS_M <= metres < hi + ZONE_HYSTERESIS_M:
+                return self._zone
+        for zone, (lo, hi) in bounds.items():
+            if lo <= metres < hi:
+                return zone
+        return "far"  # near_m >= far_m leaves no middle; past both is far
+
     # --- drawing --------------------------------------------------------------
 
     def render(self, buffer: np.ndarray) -> None:
@@ -155,6 +259,8 @@ class RadarPattern(Pattern):
         dt = 0.0 if self._last_render is None else max(0.0, now - self._last_render)
         self._last_render = now
         report = self._current(now)
+        if report is None and self._inputs_live:
+            self._update_inputs(None, now)  # the radar went quiet: nobody there
         self._advance(report, dt)
 
         if buffer.ndim == 3:
@@ -334,6 +440,30 @@ class RadarPattern(Pattern):
                 "value": self._reverse,
                 "group": "pattern",
             },
+            {
+                "id": "near_m",
+                "name": "Near Zone",
+                "description": "Zone input: nearer than this is \"near\"",
+                "type": "number",
+                "value": self._near_m,
+                "min": 0.25,
+                "max": 8.0,
+                "step": 0.25,
+                "unit": "m",
+                "group": "inputs",
+            },
+            {
+                "id": "far_m",
+                "name": "Far Zone",
+                "description": "Zone input: this far or farther is \"far\"",
+                "type": "number",
+                "value": self._far_m,
+                "min": 0.25,
+                "max": 8.0,
+                "step": 0.25,
+                "unit": "m",
+                "group": "inputs",
+            },
         ]
 
     def set_param(self, name: str, value: Any) -> None:
@@ -349,6 +479,10 @@ class RadarPattern(Pattern):
             self._fade_s = max(0.0, float(value))
         elif name == "reverse":
             self._reverse = bool(value)
+        elif name == "near_m":
+            self._near_m = float(value)
+        elif name == "far_m":
+            self._far_m = float(value)
 
     def close(self) -> None:
         if self._link is not None:

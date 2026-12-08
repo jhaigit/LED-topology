@@ -33,6 +33,29 @@ the next one. If they cannot be read the raw energies are drawn, and the
 background noise of an empty room shows (energies of 0 to 27 were seen with
 nobody there).
 
+## Inputs for controller rules
+
+Whatever the mode, the source reports five inputs; the controller hears
+them and its rules can fire on them (Rules page, trigger "Input change",
+device = the radar source). They are sent only when they change.
+
+| id | name | type | value |
+|---|---|---|---|
+| 0 | `presence` | motion | true while the radar reports any target. This is the radar's own decision, so it holds through the radar's no-one duration (5 s as set) |
+| 1 | `moving` | motion | true while it reports a moving target |
+| 2 | `still` | motion | true while it reports a still target |
+| 3 | `zone` | zone | `none`, `near`, `middle` or `far`: the radar's detection distance against the `near_m` (1 m) and `far_m` (3 m) controls, with 15 cm of hysteresis at each boundary |
+| 4 | `distance` | analog | detection distance in cm, 0 with nobody there; sent at most twice a second and only on a 10 cm change: for display, not triggers |
+
+`zone` and `distance` use the radar's detection distance, which on
+2026-12-08 followed a walk smoothly (141 to 280 cm) where the moving
+target's distance jumped about (358, 225, 98 cm). Two seconds without a
+report count as nobody there, for the inputs as for the drawing.
+
+Rules compare by equality, so for example: `presence` changes to `true` ->
+enable the hall route; `zone` changes to `near` -> start a sequence;
+`presence` changes to `false` -> disable the route.
+
 ## Running it
 
 ```bash
@@ -82,7 +105,11 @@ python -m pytest tests/test_radar_source
   radar: handshake order, reconnect after a drop, wrong password, a silent
   radar, stop during a long scan.
 - `test_radar_source_e2e.py`: the real `Source` over its control port and
-  UDP: capabilities, a control set, a subscription, pixels.
+  UDP: capabilities (inputs included), a control set, a subscription, pixels.
+- The inputs: `test_radar_pattern.py` (state, zone hysteresis, distance
+  throttling, clearing when reports stop) and, for sources' inputs in
+  general, `tests/test_controller/test_source_inputs.py` (a real source, the
+  controller's input manager and rule engine, the web pages).
 
 ## On the board
 
@@ -120,6 +147,7 @@ available" (bluetoothd not running) and exits 1, as it should.
 
 ## Not verified
 
+- The inputs on the radar and the controller: written after the strip run.
 - Any matrix output (`gates` bars, rows repeated): only a strip has been run.
 - Long running: reconnects after the radar loses power or goes out of range
   (tested only against the stand-in radar), and running as the systemd

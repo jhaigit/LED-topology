@@ -304,6 +304,44 @@ Devices MAY send unsolicited notifications when controls change (e.g., via physi
 }
 ```
 
+#### 3.2.7 Inputs and Input Event Notification
+
+A sink or a source MAY have inputs: things a controller's rules can fire on
+(a button, a switch, a motion or presence sensor, a reading). A device
+declares them in its capability response, each with its id, name, type and,
+where it has one, current value:
+
+```json
+{
+  "inputs": [
+    {"id": 0, "name": "presence", "type": "motion", "value": false},
+    {"id": 3, "name": "zone", "type": "zone", "value": "none"}
+  ]
+}
+```
+
+When an input's value changes, the device sends an unsolicited notification
+on every open control connection. It is sent only on a change, and in the
+order the values changed:
+
+```json
+{
+  "type": "input_event",
+  "input_id": 0,
+  "input_name": "presence",
+  "input_type": "motion",
+  "value": true,
+  "timestamp": 123456
+}
+```
+
+`timestamp` (device milliseconds) is optional. Types in use: `button`,
+`switch`, `encoder`, `analog`, `motion`, `zone`; values are booleans,
+numbers or strings. A controller that wants a device's inputs holds a
+control connection open to it; on reconnecting it takes current values from
+the capability response and treats any that differ from what it last knew
+as changes.
+
 ### 3.3 Data Channel Format
 
 Data packets are sent via UDP using a binary format for efficiency.

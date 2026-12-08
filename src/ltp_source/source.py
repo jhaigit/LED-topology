@@ -1,7 +1,9 @@
 """Core LTP Source implementation."""
 
 import asyncio
+import collections
 import logging
+import threading
 import time
 from typing import Any
 from uuid import UUID, uuid4
@@ -19,6 +21,7 @@ from libltp import (
     SourceAdvertiser,
     SourceMode,
     capability_response,
+    input_event,
     control_get_response,
     control_set_response,
     subscribe_response,
@@ -65,6 +68,17 @@ class Source:
         # Initialize controls
         self._controls = ControlRegistry()
         self._setup_controls()
+
+        # Inputs (for controller rules), declared by the pattern
+        self._inputs: list[dict[str, Any]] = []
+        self._inputs_lock = threading.Lock()
+        self._loop: asyncio.AbstractEventLoop | None = None
+        # INPUT_EVENTs wait here in the order their values changed, and one
+        # task sends them: set_input runs on several threads, and sending
+        # straight from each would let a later value overtake an earlier one.
+        self._input_outbox: collections.deque[Message] = collections.deque()
+        self._input_sender: asyncio.Task | None = None
+        self._setup_inputs()
 
         # Calculate pixel count
         self._pixel_count = 1
@@ -154,6 +168,68 @@ class Source:
 
         return None
 
+    def _setup_inputs(self) -> None:
+        """Take the pattern's inputs and give it the setter for them."""
+        with self._inputs_lock:
+            self._inputs = []
+            if self._pattern:
+                for i, inp in enumerate(self._pattern.get_inputs()):
+                    self._inputs.append(
+                        {
+                            "id": i,
+                            "name": inp["name"],
+                            "type": inp.get("type", "switch"),
+                            "value": inp.get("value"),
+                        }
+                    )
+        if self._pattern:
+            self._pattern.attach_inputs(self.set_input)
+
+    @property
+    def inputs(self) -> list[dict[str, Any]]:
+        with self._inputs_lock:
+            return [dict(i) for i in self._inputs]
+
+    def set_input(self, input_id: int, value: Any) -> None:
+        """Report an input's value; on a change, send INPUT_EVENT to every
+        control connection (the controller holds one to hear inputs).
+
+        Safe from any thread: patterns that read hardware call it from their
+        reader thread.
+        """
+        loop = self._loop
+        serving = loop is not None and not loop.is_closed() and self._running
+        with self._inputs_lock:
+            if not 0 <= input_id < len(self._inputs):
+                logger.warning(f"Unknown input id {input_id}")
+                return
+            inp = self._inputs[input_id]
+            if inp["value"] == value:
+                return
+            inp["value"] = value
+            if serving:
+                # Not serving yet: the value goes out in capabilities instead.
+                self._input_outbox.append(input_event(input_id, inp["name"], inp["type"], value))
+        logger.debug(f"Input {inp['name']} = {value}")
+        if serving:
+            try:
+                loop.call_soon_threadsafe(self._start_input_sender)
+            except RuntimeError:
+                pass  # loop closed meanwhile
+
+    def _start_input_sender(self) -> None:
+        if self._input_sender is None or self._input_sender.done():
+            self._input_sender = asyncio.ensure_future(self._send_inputs())
+
+    async def _send_inputs(self) -> None:
+        while True:
+            with self._inputs_lock:
+                if not self._input_outbox:
+                    return
+                msg = self._input_outbox.popleft()
+            if self._control_server:
+                await self._control_server.broadcast(msg)
+
     def _handle_capability_request(self, message: Message) -> Message:
         """Handle capability request."""
         device_info = {
@@ -168,6 +244,9 @@ class Source:
             "protocol_version": "0.1",
             "controls": self._controls.to_list(),
         }
+        inputs = self.inputs
+        if inputs:
+            device_info["inputs"] = inputs
         return capability_response(message.seq, device_info)
 
     async def _handle_subscribe(self, message: Message) -> Message:
@@ -380,6 +459,7 @@ class Source:
             return
 
         logger.info(f"Starting source: {self.config.name}")
+        self._loop = asyncio.get_running_loop()
 
         # Start control server
         self._control_server = ControlServer(
@@ -478,6 +558,7 @@ class Source:
         """Change the active pattern."""
         try:
             self._pattern = PatternRegistry.create(name, params)
+            self._setup_inputs()
             logger.info(f"Pattern changed to: {name}")
         except KeyError:
             logger.error(f"Unknown pattern: {name}")

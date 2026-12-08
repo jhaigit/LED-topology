@@ -94,6 +94,8 @@
         </div>
         {% endif %}
 
+        <div class="device-inputs" id="inputs-{{ source.id }}"></div>
+
         <div class="device-actions">
             <button class="btn btn-sm" onclick="refreshDevice('source', '{{ source.id }}')">Refresh</button>
         </div>
@@ -109,6 +111,7 @@
 {% endblock %}
 
 {% block scripts %}
+<script src="{{ url_for('static', filename='js/device-inputs.js') }}"></script>
 <script>
 function refreshDevice(type, id) {
     fetch(`/api/${type}s/${id}/refresh`, { method: 'POST' })

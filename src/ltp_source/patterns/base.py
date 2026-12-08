@@ -1,6 +1,7 @@
 """Base pattern class and registry."""
 
 from abc import ABC, abstractmethod
+from collections.abc import Callable
 from typing import Any, Type
 
 import numpy as np
@@ -79,6 +80,22 @@ class Pattern(ABC):
         """
         if hasattr(self.params, name):
             setattr(self.params, name, value)
+
+    def get_inputs(self) -> list[dict[str, Any]]:
+        """Inputs this pattern reports, for rules on the controller.
+
+        Each is {"name": ..., "type": ..., "value": initial value}; its
+        input id is its index in the list. Types follow the sinks' inputs:
+        button, switch, analog, motion, or a descriptive word.
+        """
+        return []
+
+    def attach_inputs(self, set_input: Callable[[int, Any], None]) -> None:
+        """Receive the function that reports a new value for an input.
+
+        set_input(input_id, value) may be called from any thread; it does
+        nothing if the value is unchanged.
+        """
 
 
 class PatternRegistry:

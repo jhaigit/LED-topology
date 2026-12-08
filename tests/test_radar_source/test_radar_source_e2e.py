@@ -44,7 +44,11 @@ async def test_source_streams_radar_picture(monkeypatch):
         cap = await client.request(capability_request(1))
         assert cap.type == MessageType.CAPABILITY_RESPONSE
         control_ids = {c["id"] for c in cap.data["device"]["controls"]}
-        assert {"mode", "max_range_m", "moving_color", "fade"} <= control_ids
+        assert {"mode", "max_range_m", "moving_color", "fade", "near_m", "far_m"} <= control_ids
+        assert [(i["name"], i["value"]) for i in cap.data["device"]["inputs"]] == [
+            ("presence", False), ("moving", False), ("still", False),
+            ("zone", "none"), ("distance", 0),
+        ]
 
         await client.request(control_set(2, {"moving_color": "#00FF00", "fade": 0.0}))
         sub = await client.request(

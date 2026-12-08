@@ -38,7 +38,7 @@
                     At <strong>{{ '%02d' | format(cp[1]|int) }}:{{ '%02d' | format(cp[0]|int) }}</strong>{% if rule.trigger.days %} on <strong>{{ rule.trigger.days | join(', ') }}</strong>{% else %} daily{% endif %}{% if rule.trigger.jitter_minutes %} (&plusmn;{{ rule.trigger.jitter_minutes }}m jitter){% endif %}
                     {% else %}
                     Input <strong>{{ rule.trigger.input_id }}</strong>
-                    on sink <strong class="id-value">{{ rule.trigger.sink_id }}</strong>
+                    on {% if rule.trigger.sink_id in device_names %}<strong>{{ device_names[rule.trigger.sink_id] }}</strong>{% else %}<strong class="id-value">{{ rule.trigger.sink_id }}</strong>{% endif %}
                     {% if rule.trigger.comparison == 'changed_to' %}changes to{% endif %}
                     {% if rule.trigger.comparison == 'changed_from' %}changes from{% endif %}
                     {% if rule.trigger.comparison == 'eq' %}equals{% endif %}
@@ -131,12 +131,23 @@
                         </div>
                         <div class="form-row">
                             <div class="form-group">
-                                <label for="triggerSink">Sink</label>
+                                <label for="triggerSink">Device</label>
                                 <select id="triggerSink" onchange="loadSinkInputs()">
-                                    <option value="">Select sink...</option>
-                                    {% for sink in sinks %}
+                                    <option value="">Select sink or source...</option>
+                                    {% if input_devices.sinks %}
+                                    <optgroup label="Sinks">
+                                    {% for sink in input_devices.sinks %}
                                     <option value="{{ sink.id }}">{{ sink.name }}</option>
                                     {% endfor %}
+                                    </optgroup>
+                                    {% endif %}
+                                    {% if input_devices.sources %}
+                                    <optgroup label="Sources">
+                                    {% for source in input_devices.sources %}
+                                    <option value="{{ source.id }}">{{ source.name }}</option>
+                                    {% endfor %}
+                                    </optgroup>
+                                    {% endif %}
                                 </select>
                             </div>
                             <div class="form-group">
@@ -147,7 +158,7 @@
                             </div>
                             <div class="form-group">
                                 <label for="triggerValue">Value</label>
-                                <input type="text" id="triggerValue" value="true" placeholder="true/false or number">
+                                <input type="text" id="triggerValue" value="true" placeholder="true/false, number or text">
                             </div>
                         </div>
                     </div>
@@ -610,13 +621,13 @@ async function loadSinkInputs() {
     if (!sinkId) return;
 
     try {
-        const resp = await fetch(`/api/sinks/${sinkId}/inputs`);
+        const resp = await fetch(`/api/devices/${sinkId}/inputs`);
         const data = await resp.json();
 
         for (const input of data.inputs || []) {
             const option = document.createElement('option');
             option.value = input.input_id;
-            option.textContent = `${input.name} (${input.type})`;
+            option.textContent = `${input.name} (${input.type}${input.value !== null && input.value !== undefined ? ', now ' + input.value : ''})`;
             inputSelect.appendChild(option);
         }
     } catch (err) {

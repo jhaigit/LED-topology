@@ -148,7 +148,9 @@ def test_presence_on_a_matrix_fills_every_row(clock):
 def test_controls_round_trip(clock):
     p = pattern()
     ids = {c["id"] for c in p.get_controls()}
-    assert ids == {"mode", "max_range_m", "moving_color", "static_color", "fade", "reverse"}
+    assert ids == {
+        "mode", "max_range_m", "moving_color", "static_color", "fade", "reverse", "near_m", "far_m"
+    }
     p.set_param("mode", "gates")
     p.set_param("mode", "nonsense")  # ignored
     p.set_param("moving_color", "#00ff00")
@@ -190,3 +192,100 @@ def test_gates_draw_raw_energy_until_thresholds_are_known(clock):
     buf = np.zeros((9, 3), np.uint8)
     run(p, clock, buf, 0.1, feed=report(ld2410.STATE_NONE, gates=([50] + [0] * 8, [0] * 9)))
     assert buf[0, 0] in (127, 128)
+
+
+# --- inputs for controller rules ---------------------------------------------
+
+
+class Inputs:
+    """Records what the pattern reports through set_input."""
+
+    def __init__(self, p):
+        self.values = {i: inp["value"] for i, inp in enumerate(p.get_inputs())}
+        self.changes = []
+        p.attach_inputs(self.set)
+
+    def set(self, input_id, value):
+        if self.values[input_id] != value:
+            self.values[input_id] = value
+            self.changes.append((input_id, value))
+
+    def named(self):
+        names = ("presence", "moving", "still", "zone", "distance")
+        return {names[i]: v for i, v in self.values.items()}
+
+
+def seen(state, detect_cm):
+    r = report(state, mov_cm=detect_cm, sta_cm=detect_cm)
+    r.detection_distance_cm = detect_cm
+    return r
+
+
+def test_inputs_follow_the_radars_target_state(clock):
+    p = pattern()
+    inp = Inputs(p)
+    assert inp.named() == {
+        "presence": False, "moving": False, "still": False, "zone": "none", "distance": 0
+    }
+    p.on_report(seen(ld2410.STATE_MOVING, 250))
+    assert inp.named() == {
+        "presence": True, "moving": True, "still": False, "zone": "middle", "distance": 250
+    }
+    p.on_report(seen(ld2410.STATE_STATIC, 250))
+    assert (inp.named()["moving"], inp.named()["still"]) == (False, True)
+    p.on_report(seen(ld2410.STATE_NONE, 392))  # the radar repeats old distances
+    assert inp.named() == {
+        "presence": False, "moving": False, "still": False, "zone": "none", "distance": 0
+    }
+
+
+def test_zone_has_hysteresis_at_its_boundaries(clock):
+    p = pattern(near_m=1.0, far_m=3.0)
+    inp = Inputs(p)
+    zones = []
+    for cm in (80, 105, 112, 95, 118, 290, 310, 320, 290, 284):
+        p.on_report(seen(ld2410.STATE_MOVING, cm))
+        zones.append(inp.values[3])
+    # 105 and 112 stay "near" (within 15 cm past 1 m); 118 is beyond that.
+    # Leaving "middle" works the same: 310 stays, 320 is "far"; then 290
+    # stays "far" and 284 (16 cm inside 3 m) is "middle" again.
+    assert zones == [
+        "near", "near", "near", "near", "middle", "middle", "middle", "far", "far", "middle"
+    ]
+
+
+def test_zone_boundaries_are_controls(clock):
+    p = pattern()
+    inp = Inputs(p)
+    p.set_param("near_m", 2.0)
+    p.on_report(seen(ld2410.STATE_MOVING, 150))
+    assert inp.values[3] == "near"
+
+
+def test_distance_input_is_throttled(clock):
+    p = pattern()
+    inp = Inputs(p)
+    p.on_report(seen(ld2410.STATE_MOVING, 200))
+    assert inp.values[4] == 200  # first sighting at once
+    clock.t += 0.1
+    p.on_report(seen(ld2410.STATE_MOVING, 260))
+    assert inp.values[4] == 200  # too soon
+    clock.t += 0.5
+    p.on_report(seen(ld2410.STATE_MOVING, 205))
+    assert inp.values[4] == 200  # under 10 cm from what was sent
+    p.on_report(seen(ld2410.STATE_MOVING, 240))
+    assert inp.values[4] == 240
+    p.on_report(seen(ld2410.STATE_NONE, 240))
+    assert inp.values[4] == 0  # nobody: at once
+
+
+def test_inputs_clear_when_reports_stop(clock):
+    p = pattern()
+    inp = Inputs(p)
+    buf = np.zeros((4, 3), np.uint8)
+    p.on_report(seen(ld2410.STATE_BOTH, 150))
+    assert inp.values[0] is True
+    run(p, clock, buf, radar_source.STALE_S + 0.2)  # render, no reports
+    assert inp.named() == {
+        "presence": False, "moving": False, "still": False, "zone": "none", "distance": 0
+    }
