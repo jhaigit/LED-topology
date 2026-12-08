@@ -105,13 +105,18 @@ python -m pytest tests/test_radar_source
   decaying from 27. That noise is why `gates` now draws above-threshold
   levels only. Static gates 0 and 1 always read 0.
 
+Same day, after the threshold read was added (`--monitor` again): the
+thresholds come back as moving 50 50 40 30 20 15 15 15 15, static
+0 0 40 40 30 30 20 20 20, both to gate 8, no-one duration 5 s (the values
+in the tests). About 2.2 s from "connecting" to "streaming". In the empty
+room every gate energy is below its threshold, so `gates` would be dark;
+the closest is static gate 6 at 16 to 18 against 20.
+
 Earlier, in a VM with no Bluetooth adapter, `--scan` reports "Bluetooth not
 available" (bluetoothd not running) and exits 1, as it should.
 
 ## Not verified
 
-- The threshold read on the radar (written after the first run): the values
-  this radar returns, and `gates` drawn from them.
 - Any LED output from the radar: so far only `--monitor` has run on it.
 - What happens to `gates` and `max_range` if the radar is set to 0.2 m gates.
 - Picture orientation: which end of a strip should be "at the radar" for a
