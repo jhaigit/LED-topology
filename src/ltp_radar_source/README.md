@@ -17,13 +17,21 @@ bluetooth."
 |---|---|---|
 | `presence` | everything glows: moving colour while something moves, static colour while someone is there but still; fades out over `fade` s | same on every row |
 | `distance` (default) | a range scale, pixel 0 = at the radar, last pixel = `--max-range` (6 m): a blob of the moving colour at the moving target, one of the static colour at the static target, each as bright as the radar's energy for it (never below 25 %, so a weak echo still shows) | same line on every row |
-| `gates` | one segment per distance gate (9 at the radar's default 0.75 m gates), lit by that gate's moving energy plus its static energy | gates are columns, energy is bar height from the bottom |
+| `gates` | one segment per distance gate (9 at the radar's default 0.75 m gates), lit by how far that gate's moving energy is above the radar's own threshold for it, plus the same for its static energy; an empty room is dark | gates are columns, the level is bar height from the bottom |
 
 Controls: `mode`, `max_range_m`, `moving_color` (default warm `#FF5000`),
 `static_color` (cool `#0050FF`), `fade` (1 s), `reverse` (near end at the
 last pixel), plus the standard `master_brightness` and `rate`. Reports more
 than 2 s old count as nobody there, so a lost link fades the lights out
 rather than freezing them.
+
+In `gates` mode a gate's level is 0 at the radar's threshold for that gate
+and 1 at energy 100; gates the radar does not use (beyond its farthest
+moving or static gate) stay dark. The thresholds are read from the radar on
+every connection, so changes made in the HLKRadarTool app are picked up on
+the next one. If they cannot be read the raw energies are drawn, and the
+background noise of an empty room shows (energies of 0 to 27 were seen with
+nobody there).
 
 ## Running it
 
@@ -46,8 +54,9 @@ To run it as a service see `deploy/README.md` (`ltp-radar-source.service`).
 The LD2410C carries its UART protocol over BLE unchanged: notifications on
 characteristic FFF1, commands written to FFF2 (`ble_link.py`). On every
 connection the link sends the Bluetooth password (command 0x00A8; the radar
-sends nothing until it is unlocked), then enable config, engineering mode on
-(0x0062, for the per-gate energies), end config. It then streams reports; if
+sends nothing until it is unlocked), then enable config, read parameters
+(0x0061, the gate thresholds), engineering mode on (0x0062, for the
+per-gate energies), end config. It then streams reports; if
 the radar disconnects, or sends nothing for 5 s, it reconnects with backoff
 (1 s doubling to 30 s). The link runs in its own thread with its own asyncio
 loop, so a slow scan or connect never stalls the render loop or mDNS.
@@ -55,7 +64,9 @@ loop, so a slow scan or connect never stalls the render loop or mDNS.
 `ld2410.py` is the byte protocol alone: frame builders, report and ack
 parsing, and a parser that reassembles frames split across notifications and
 resyncs after junk. Frame layouts were checked against the `ld2410-ble`
-0.2.0 library that Home Assistant uses (its command bytes are in the tests).
+0.2.0 library that Home Assistant uses (its command bytes are in the tests);
+the read-parameters reply layout against the `ld2410` 1.1.1 PyPI library
+(which itself drops gate 8 when slicing the thresholds; this reads N+1).
 
 ## Tests
 
@@ -75,17 +86,34 @@ python -m pytest tests/test_radar_source
 
 ## On the board
 
-Nothing yet. Written and tested on 2026-12-08 in a VM with no Bluetooth
-adapter: `--scan` there reports "Bluetooth not available" (bluetoothd not
-running) and exits 1, as it should.
+2026-12-08, Raspberry Pi "3pi" (`ltp` account, `.venv-3pi`), radar
+`HLK-LD2410_7286`, `--monitor` (the firmware before the thresholds were read):
+
+- Found by address, connected, unlocked with the factory password; every
+  command acked (no "no ack" warnings). About 3.5 s from "connecting" to
+  "streaming".
+- One basic report arrives during the handshake, before engineering mode;
+  every later one is an engineering report with 9 moving and 9 static gate
+  energies (N = 8).
+- Reports about 10 a second (0.09 to 0.12 s apart, now and then two 2 ms
+  apart, delivered together).
+- Walking towards and away from it, the moving distance followed: about
+  90 cm out to 300 cm and back in to 30 cm. Static energies saturate (100)
+  over gates 2 to 6 with someone in the room.
+- Empty room, state `none`: the radar keeps repeating the last distances
+  (392 cm) with energy 0; gate energies sit at 0 to 14, one static gate
+  decaying from 27. That noise is why `gates` now draws above-threshold
+  levels only. Static gates 0 and 1 always read 0.
+
+Earlier, in a VM with no Bluetooth adapter, `--scan` reports "Bluetooth not
+available" (bluetoothd not running) and exits 1, as it should.
 
 ## Not verified
 
-- Any of it against a real LD2410C: the handshake, whether this radar's
-  firmware acks the password command (the link carries on without an ack and
-  only gives up on an explicit refusal), and the report rate over BLE.
-- That engineering mode over BLE gives 9 gates at the default settings, and
-  what happens to `gates` and `max_range` if the radar is set to 0.2 m gates.
+- The threshold read on the radar (written after the first run): the values
+  this radar returns, and `gates` drawn from them.
+- Any LED output from the radar: so far only `--monitor` has run on it.
+- What happens to `gates` and `max_range` if the radar is set to 0.2 m gates.
 - Picture orientation: which end of a strip should be "at the radar" for a
   given mounting (`--reverse` flips it).
 - Whether the radar takes a second connection while the phone app holds one.

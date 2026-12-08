@@ -103,3 +103,42 @@ def test_well_delimited_but_malformed_report_is_counted_not_raised():
     p = ld2410.FrameParser()
     assert p.feed(frame + HAND_BASIC)[0].static_energy == 59
     assert p.bad_frames == 1
+
+
+# The read-parameters command as the `ld2410` 1.1.1 PyPI library frames it
+# (CMD_HEADER + "02006100" + CMD_MFR in its ld2410_consts.py).
+REF_READ_PARAMS = bytes.fromhex("FDFCFBFA" "02006100" "04030201")
+
+# A read-parameters ack written out by hand: status 0, AA, N=8, farthest
+# moving gate 8, farthest static gate 6, thresholds, no-one duration 5 s.
+HAND_PARAMS_ACK = bytes.fromhex(
+    (
+        "FDFCFBFA 1C00 6101 0000 AA 08 08 06"
+        " 32 32 28 1E 14 0F 0F 0F 0F"  # moving 50 50 40 30 20 15 15 15 15
+        " 00 00 28 28 1E 1E 14 14 14"  # static  0  0 40 40 30 30 20 20 20
+        " 0500 04030201"
+    ).replace(" ", "")
+)
+
+
+def test_read_params_command_matches_reference_library():
+    assert ld2410.read_params_command() == REF_READ_PARAMS
+
+
+def test_parses_hand_written_params_ack():
+    (ack,) = ld2410.FrameParser().feed(HAND_PARAMS_ACK)
+    assert ack.command == ld2410.CMD_READ_PARAMS and ack.ok
+    p = ld2410.parse_params(ack.data)
+    assert (p.max_gate, p.max_moving_gate, p.max_static_gate) == (8, 8, 6)
+    assert p.moving_threshold == [50, 50, 40, 30, 20, 15, 15, 15, 15]
+    assert p.static_threshold == [0, 0, 40, 40, 30, 30, 20, 20, 20]
+    assert p.no_one_duration_s == 5
+    mov, sta = p.effective_thresholds()
+    assert mov == p.moving_threshold
+    assert sta == [0, 0, 40, 40, 30, 30, 20, 101, 101]  # gates 7, 8 unused for static
+    assert ld2410.encode_params_ack(p) == HAND_PARAMS_ACK
+
+
+def test_short_params_reply_is_an_error():
+    with pytest.raises(ld2410.FrameError):
+        ld2410.parse_params(bytes([0xAA, 8, 8, 8]) + bytes(10))

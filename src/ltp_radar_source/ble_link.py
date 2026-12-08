@@ -9,7 +9,7 @@ Life of a connection:
   find the radar (by address, or by advertised name prefix)
   -> connect, subscribe to FFF1 notifications
   -> send the Bluetooth password (the radar sends nothing until unlocked)
-  -> enable config, engineering mode on, end config
+  -> enable config, read the gate thresholds, engineering mode on, end config
   -> stream reports until disconnected, stopped, or silent too long
 then back off and start again.
 """
@@ -20,8 +20,8 @@ import asyncio
 import logging
 import threading
 import time
-from dataclasses import dataclass
 from collections.abc import Callable
+from dataclasses import dataclass
 
 from ltp_radar_source import ld2410
 
@@ -58,6 +58,7 @@ class LinkStats:
     acks: int = 0
     bad_frames: int = 0
     password_refused: int = 0
+    params: ld2410.RadarParams | None = None  # last thresholds read from the radar
     last_report_time: float = 0.0  # time.monotonic()
     last_error: str = ""
     device: str = ""
@@ -69,6 +70,7 @@ class RadarLink:
     def __init__(
         self,
         on_report: Callable[[ld2410.RadarReport], None],
+        on_params: Callable[[ld2410.RadarParams], None] | None = None,
         address: str | None = None,
         name_prefix: str = DEFAULT_NAME_PREFIX,
         password: str = ld2410.DEFAULT_PASSWORD,
@@ -82,6 +84,7 @@ class RadarLink:
         # Validate now, not on the first connect in another thread.
         self._password_cmd = ld2410.password_command(password)
         self._on_report = on_report
+        self._on_params = on_params
         self._address = address
         self._name_prefix = name_prefix
         self._engineering = engineering
@@ -234,19 +237,24 @@ class RadarLink:
             if ack is not None and not ack.ok:
                 self.stats.password_refused += 1
                 raise RuntimeError("radar refused the Bluetooth password")
+            await self._command(
+                client, acks, ld2410.enable_config_command(), ld2410.CMD_ENABLE_CONFIG
+            )
+            # The gate thresholds say which energies the radar itself counts
+            # as a target; read on every connection, as they can be changed
+            # in the HLKRadarTool app.
+            ack = await self._command(
+                client, acks, ld2410.read_params_command(), ld2410.CMD_READ_PARAMS
+            )
+            self._take_params(ack)
             if self._engineering:
                 # Engineering mode adds per-gate energies to every report.
                 # The setting is not kept over a radar power cycle, so it is
                 # asked for on every connection.
                 await self._command(
-                    client, acks, ld2410.enable_config_command(), ld2410.CMD_ENABLE_CONFIG
-                )
-                await self._command(
                     client, acks, ld2410.engineering_command(True), ld2410.CMD_ENGINEERING_ON
                 )
-                await self._command(
-                    client, acks, ld2410.end_config_command(), ld2410.CMD_END_CONFIG
-                )
+            await self._command(client, acks, ld2410.end_config_command(), ld2410.CMD_END_CONFIG)
 
             self.stats.state = "streaming"
             logger.info(f"LD2410: streaming from {label}")
@@ -257,6 +265,27 @@ class RadarLink:
             except Exception:
                 pass
         return self.stats.reports > reports_before
+
+    def _take_params(self, ack: ld2410.CommandAck | None) -> None:
+        if ack is None or not ack.ok:
+            logger.warning("LD2410: could not read the gate thresholds")
+            return
+        try:
+            params = ld2410.parse_params(ack.data)
+        except ld2410.FrameError as e:
+            logger.warning(f"LD2410: gate thresholds unreadable: {e} ({ack.data.hex()})")
+            return
+        self.stats.params = params
+        logger.info(
+            f"LD2410: thresholds moving {params.moving_threshold} "
+            f"(to gate {params.max_moving_gate}), static {params.static_threshold} "
+            f"(to gate {params.max_static_gate}), no-one {params.no_one_duration_s} s"
+        )
+        if self._on_params is not None:
+            try:
+                self._on_params(params)
+            except Exception:
+                logger.exception("LD2410 params callback failed")
 
     async def _command(self, client, acks, frame: bytes, command: int):
         """Send one command and wait for its ack. Returns None on no ack.

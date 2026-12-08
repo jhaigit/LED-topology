@@ -112,11 +112,28 @@ def format_report(r: ld2410.RadarReport) -> str:
     return line
 
 
+def format_params(p: ld2410.RadarParams) -> str:
+    return (
+        f"thresholds    mov {' '.join(f'{t:3d}' for t in p.moving_threshold)} (to gate {p.max_moving_gate})"
+        f" | sta {' '.join(f'{t:3d}' for t in p.static_threshold)} (to gate {p.max_static_gate})"
+        f"  no-one {p.no_one_duration_s} s"
+    )
+
+
 async def run_monitor(args: argparse.Namespace) -> int:
     def show(report: ld2410.RadarReport) -> None:
         print(format_report(report), flush=True)
 
-    link = RadarLink(show, address=args.address, name_prefix=args.name_prefix, password=args.password)
+    def show_params(p: ld2410.RadarParams) -> None:
+        print(format_params(p), flush=True)
+
+    link = RadarLink(
+        show,
+        on_params=show_params,
+        address=args.address,
+        name_prefix=args.name_prefix,
+        password=args.password,
+    )
     link.start()
     try:
         while True:

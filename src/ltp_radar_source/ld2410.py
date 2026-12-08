@@ -59,6 +59,7 @@ ACK_BIT = 0x0100
 
 CMD_ENABLE_CONFIG = 0x00FF  # value 0x0001; must precede any other command
 CMD_END_CONFIG = 0x00FE
+CMD_READ_PARAMS = 0x0061  # gate thresholds, farthest gates, no-one duration
 CMD_ENGINEERING_ON = 0x0062
 CMD_ENGINEERING_OFF = 0x0063
 CMD_READ_FIRMWARE = 0x00A0
@@ -109,6 +110,10 @@ def engineering_command(on: bool = True) -> bytes:
     return build_command(CMD_ENGINEERING_ON if on else CMD_ENGINEERING_OFF)
 
 
+def read_params_command() -> bytes:
+    return build_command(CMD_READ_PARAMS)
+
+
 # --- Parsed frames ---------------------------------------------------------
 
 
@@ -153,6 +158,64 @@ class CommandAck:
     @property
     def ok(self) -> bool:
         return self.status == 0
+
+
+@dataclass
+class RadarParams:
+    """The radar's detection settings, from the read-parameters ack.
+
+    A gate detects a target when its energy reaches that gate's threshold
+    (HLK's tools call these "sensitivity"; a lower number is more
+    sensitive). Gates beyond max_moving_gate / max_static_gate are not used
+    for detection at all.
+    """
+
+    max_gate: int  # N: the radar has gates 0..N
+    max_moving_gate: int
+    max_static_gate: int
+    moving_threshold: list[int]
+    static_threshold: list[int]
+    no_one_duration_s: int  # how long the radar keeps reporting after a target is lost
+
+    def effective_thresholds(self) -> tuple[list[int], list[int]]:
+        """Thresholds with unused gates set to 101: no energy reaches them."""
+        mov = [t if g <= self.max_moving_gate else UNUSED_GATE_THRESHOLD
+               for g, t in enumerate(self.moving_threshold)]
+        sta = [t if g <= self.max_static_gate else UNUSED_GATE_THRESHOLD
+               for g, t in enumerate(self.static_threshold)]
+        return mov, sta
+
+
+# Above any energy the radar reports (0..100): marks a gate it does not use.
+UNUSED_GATE_THRESHOLD = 101
+
+
+def parse_params(data: bytes) -> RadarParams:
+    """Parse the data of a read-parameters ack (after its status word).
+
+    Layout (checked against the `ld2410` 1.1.1 PyPI library's offsets, which
+    count from the frame header: 10 + i there is data[i] here):
+    AA, N, max moving gate, max static gate, N+1 moving thresholds,
+    N+1 static thresholds, no-one duration (u16 LE, seconds).
+    """
+    if len(data) < 4 or data[0] != REPORT_HEAD:
+        raise FrameError("parameter reply has no AA head")
+    n = data[1]
+    need = 4 + 2 * (n + 1) + 2
+    if len(data) < need:
+        raise FrameError(f"parameter reply short: {len(data)} < {need}")
+    mov = list(data[4 : 5 + n])
+    sta = list(data[5 + n : 6 + 2 * n])
+    (duration,) = struct.unpack_from("<H", data, 6 + 2 * n)
+    return RadarParams(n, data[2], data[3], mov, sta, duration)
+
+
+def encode_params_ack(params: RadarParams, status: int = 0) -> bytes:
+    """Frame a read-parameters ack as the radar would (for tests and simulators)."""
+    data = bytes([REPORT_HEAD, params.max_gate, params.max_moving_gate, params.max_static_gate])
+    data += bytes(params.moving_threshold) + bytes(params.static_threshold)
+    data += struct.pack("<H", params.no_one_duration_s)
+    return encode_ack(CMD_READ_PARAMS, status, data)
 
 
 def encode_report(report: RadarReport) -> bytes:

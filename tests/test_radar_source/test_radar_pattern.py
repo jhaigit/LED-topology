@@ -154,3 +154,39 @@ def test_controls_round_trip(clock):
     p.set_param("moving_color", "#00ff00")
     values = {c["id"]: c["value"] for c in p.get_controls()}
     assert values["mode"] == "gates" and values["moving_color"] == "#00FF00"
+
+
+PARAMS = ld2410.RadarParams(
+    8, 8, 6, [50, 50, 40, 30, 20, 15, 15, 15, 15], [0, 0, 40, 40, 30, 30, 20, 20, 20], 5
+)
+
+
+def test_gates_below_threshold_are_dark(clock):
+    """An empty room: energies under the radar's thresholds draw nothing.
+    (Noise levels like those seen on the radar on 2026-12-08.)"""
+    p = pattern(mode="gates")
+    p.on_params(PARAMS)
+    buf = np.zeros((18, 3), np.uint8)
+    noise = ([9, 6, 7, 3, 2, 3, 4, 2, 5], [0, 0, 27, 12, 13, 11, 9, 6, 7])
+    run(p, clock, buf, 0.1, feed=report(ld2410.STATE_NONE, gates=noise))
+    assert not buf.any()
+
+
+def test_gates_scale_from_threshold_to_full(clock):
+    p = pattern(mode="gates")
+    p.on_params(PARAMS)
+    buf = np.zeros((9, 3), np.uint8)  # one pixel per gate
+    mov = [100, 75, 40, 0, 0, 0, 0, 0, 0]  # thresholds 50, 50, 40
+    sta = [0, 0, 0, 0, 0, 0, 0, 100, 0]  # gate 7 is beyond the static max gate 6
+    run(p, clock, buf, 0.1, feed=report(ld2410.STATE_BOTH, gates=(mov, sta)))
+    assert buf[0, 0] == 255  # energy 100
+    assert buf[1, 0] in (127, 128)  # half way from threshold 50 to 100
+    assert buf[2, 0] == 0  # exactly at the threshold
+    assert not buf[7].any()  # unused gate stays dark however strong
+
+
+def test_gates_draw_raw_energy_until_thresholds_are_known(clock):
+    p = pattern(mode="gates")
+    buf = np.zeros((9, 3), np.uint8)
+    run(p, clock, buf, 0.1, feed=report(ld2410.STATE_NONE, gates=([50] + [0] * 8, [0] * 9)))
+    assert buf[0, 0] in (127, 128)

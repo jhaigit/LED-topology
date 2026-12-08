@@ -17,6 +17,9 @@ import pytest
 from ltp_radar_source import ld2410
 from ltp_radar_source.ble_link import CHAR_NOTIFY, CHAR_WRITE, RadarLink
 
+PARAMS = ld2410.RadarParams(
+    8, 8, 8, [50, 50, 40, 30, 20, 15, 15, 15, 15], [0, 0, 40, 40, 30, 30, 20, 20, 20], 5
+)
 REPORT = ld2410.RadarReport(
     ld2410.STATE_MOVING, 150, 70, 0, 0, 150, True, 8, 8, [10] * 9, [5] * 9, b"\x00\x00"
 )
@@ -30,6 +33,7 @@ class FakeRadar:
         self.report_period = report_period
         self.silent = silent  # unlock, then never report
         self.drop_after = drop_after  # disconnect after this many reports
+        self.params_status = 0  # status of the read-parameters ack
         self.found = True
         self.writes: list[bytes] = []
         self.connections = 0
@@ -85,6 +89,8 @@ class FakeRadar:
                     if ok:
                         self._unlocked = True
                         self._task = asyncio.ensure_future(self._report_loop())
+                elif self._unlocked and word == ld2410.CMD_READ_PARAMS:
+                    self._send(ld2410.encode_params_ack(PARAMS, radar.params_status))
                 elif self._unlocked:
                     self._send(ld2410.encode_ack(word, 0))
 
@@ -122,6 +128,7 @@ def radar(monkeypatch):
 
 
 def make_link(reports, **kw):
+    kw.setdefault("on_params", None)
     kw = {
         "scan_timeout": 0.5,
         "ack_timeout": 0.5,
@@ -154,12 +161,14 @@ def test_unlocks_sets_engineering_and_streams(radar):
         assert wait_for(lambda: len(reports) >= 5)
     finally:
         link.stop()
-    assert commands(radar)[:4] == [
+    assert commands(radar)[:5] == [
         ld2410.CMD_BT_PASSWORD,
         ld2410.CMD_ENABLE_CONFIG,
+        ld2410.CMD_READ_PARAMS,
         ld2410.CMD_ENGINEERING_ON,
         ld2410.CMD_END_CONFIG,
     ]
+    assert link.stats.params == PARAMS
     assert radar.writes[0] == ld2410.password_command("HiLink")
     assert reports[0] == REPORT
     assert link.stats.connects == 1 and link.stats.bad_frames == 0
@@ -230,3 +239,26 @@ def test_stop_during_a_long_scan_is_prompt(radar):
 def test_bad_password_rejected_before_starting():
     with pytest.raises(ValueError):
         RadarLink(lambda r: None, password="short")
+
+
+def test_thresholds_are_passed_on(radar):
+    got = []
+    link = make_link([], on_params=got.append)
+    link.start()
+    try:
+        assert wait_for(lambda: got)
+    finally:
+        link.stop()
+    assert got[0] == PARAMS
+
+
+def test_streams_even_if_thresholds_cannot_be_read(radar):
+    radar.params_status = 1
+    reports, got = [], []
+    link = make_link(reports, on_params=got.append)
+    link.start()
+    try:
+        assert wait_for(lambda: len(reports) >= 3)
+    finally:
+        link.stop()
+    assert got == [] and link.stats.params is None

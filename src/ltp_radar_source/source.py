@@ -10,9 +10,13 @@ Three ways to draw what the radar sees (the "mode" control):
             distance and one of the static colour at the static target's,
             each as bright as the radar's energy for it.
   gates     one segment per distance gate (9 at the radar's default), lit
-            by that gate's moving energy (moving colour) plus static energy
-            (static colour). Needs engineering mode, which the link turns on.
-            On a matrix the gates are columns and the energy is bar height.
+            by how far that gate's moving energy is above the radar's own
+            threshold for it (moving colour), plus the same for its static
+            energy (static colour): an empty room is dark, as the radar sees
+            it. Needs engineering mode, which the link turns on, and the
+            thresholds, which the link reads; without them raw energies are
+            drawn. On a matrix the gates are columns and the level is bar
+            height.
 
 A strip gets the line as is; a matrix repeats it on every row (presence,
 distance) or draws bars (gates).
@@ -100,6 +104,7 @@ class RadarPattern(Pattern):
         self._lock = threading.Lock()
         self._report: ld2410.RadarReport | None = None
         self._report_time = 0.0  # time.monotonic() of the last report
+        self._thresholds: tuple[np.ndarray, np.ndarray] | None = None
 
         # Smoothed drawing state, advanced in render().
         self._last_render: float | None = None
@@ -112,6 +117,7 @@ class RadarPattern(Pattern):
         if p.get("connect", True):
             self._link = RadarLink(
                 self.on_report,
+                on_params=self.on_params,
                 address=p.get("address"),
                 name_prefix=p.get("name_prefix", DEFAULT_NAME_PREFIX),
                 password=p.get("password", ld2410.DEFAULT_PASSWORD),
@@ -125,6 +131,12 @@ class RadarPattern(Pattern):
         with self._lock:
             self._report = report
             self._report_time = time.monotonic()
+
+    def on_params(self, params: ld2410.RadarParams) -> None:
+        """Called from the BLE thread with the radar's gate thresholds."""
+        mov, sta = params.effective_thresholds()
+        with self._lock:
+            self._thresholds = (np.array(mov, np.float32), np.array(sta, np.float32))
 
     @property
     def link(self) -> RadarLink | None:
@@ -229,8 +241,10 @@ class RadarPattern(Pattern):
         e = report.moving_energy if which == "moving" else report.static_energy
         return min(e, 100) / 100.0
 
-    @staticmethod
-    def _gate_energies(report: ld2410.RadarReport | None) -> tuple[np.ndarray, np.ndarray]:
+    def _gate_energies(self, report: ld2410.RadarReport | None) -> tuple[np.ndarray, np.ndarray]:
+        """Per-gate levels 0..1: energy above the radar's threshold, scaled so
+        the threshold is 0 and energy 100 is 1. Raw energy/100 until the
+        thresholds have been read."""
         if report is None or not report.engineering:
             return np.zeros(0, np.float32), np.zeros(0, np.float32)
         n = max(len(report.moving_gate_energy), len(report.static_gate_energy))
@@ -238,7 +252,22 @@ class RadarPattern(Pattern):
         sta = np.zeros(n, np.float32)
         mov[: len(report.moving_gate_energy)] = report.moving_gate_energy
         sta[: len(report.static_gate_energy)] = report.static_gate_energy
-        return np.minimum(mov, 100) / 100.0, np.minimum(sta, 100) / 100.0
+        with self._lock:
+            thresholds = self._thresholds
+        if thresholds is None:
+            return np.minimum(mov, 100) / 100.0, np.minimum(sta, 100) / 100.0
+        return self._above(mov, thresholds[0]), self._above(sta, thresholds[1])
+
+    @staticmethod
+    def _above(energy: np.ndarray, threshold: np.ndarray) -> np.ndarray:
+        t = np.full(energy.shape, float(ld2410.UNUSED_GATE_THRESHOLD), np.float32)
+        k = min(len(t), len(threshold))
+        t[:k] = threshold[:k]  # a gate with no threshold read is not drawn
+        # Lit only above the threshold: 0 at it, 1 at energy 100. Strictly
+        # above, because the radar sets the static threshold of gates 0 and 1
+        # to 0 (they are not used for static targets) and their energy is 0.
+        span = np.maximum(100.0 - t, 1.0)
+        return np.clip((np.minimum(energy, 100) - t) / span, 0.0, 1.0)
 
     # --- controls -------------------------------------------------------------
 
