@@ -112,15 +112,21 @@ in the tests). About 2.2 s from "connecting" to "streaming". In the empty
 room every gate energy is below its threshold, so `gates` would be dark;
 the closest is static gate 6 at 16 to 18 against 20.
 
+Then on a strip, routed from the controller: the owner, 2026-12-08, "gates
+and distance both work on the strip, presence seems to work too."
+
 Earlier, in a VM with no Bluetooth adapter, `--scan` reports "Bluetooth not
 available" (bluetoothd not running) and exits 1, as it should.
 
 ## Not verified
 
-- Any LED output from the radar: so far only `--monitor` has run on it.
+- Any matrix output (`gates` bars, rows repeated): only a strip has been run.
+- Long running: reconnects after the radar loses power or goes out of range
+  (tested only against the stand-in radar), and running as the systemd
+  service.
 - What happens to `gates` and `max_range` if the radar is set to 0.2 m gates.
 - Picture orientation: which end of a strip should be "at the radar" for a
   given mounting (`--reverse` flips it).
 - Whether the radar takes a second connection while the phone app holds one.
-- Running as the `ltp` service account (the `bluetooth` group and D-Bus
-  policy on the Pi).
+- The `bluetooth` group and D-Bus policy under the service unit (it has run
+  from the `ltp` account's shell).
