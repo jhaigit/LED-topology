@@ -229,7 +229,7 @@
 const rawSources = {{ sources_json | tojson | safe }};
 const rawSinks = {{ sinks_json | tojson | safe }};
 const rawRoutes = {{ routes_json | tojson | safe }};
-const rawVS = {{ vs_json | tojson | safe }};
+let rawVS = {{ vs_json | tojson | safe }};
 const rawGroups = {{ groups_json | tojson | safe }};
 
 // Build graph data - ALL sources and sinks, not just routed ones
@@ -237,9 +237,12 @@ const graphSources = [];
 rawSources.forEach(s => {
     graphSources.push({ id: s.id, name: s.name, online: s.online, type: 'physical', _raw: s });
 });
-rawVS.forEach(v => {
-    graphSources.push({ id: v.id, name: v.name, online: v.is_running, type: 'virtual', _raw: v });
-});
+// A virtual source's API dict says "running" (is_running is the Python
+// property, which templates see but JSON does not carry).
+function vsGraphNode(v) {
+    return { id: v.id, name: v.name, online: !!(v.running ?? v.is_running), type: 'virtual', _raw: v };
+}
+rawVS.forEach(v => graphSources.push(vsGraphNode(v)));
 
 let graphSinks = rawSinks.map(s => ({
     id: s.id, name: s.name, online: s.online,
@@ -1613,14 +1616,28 @@ function isDetailBeingEdited() {
 
 function updateStatus() {
     // Update source/sink online state
-    fetch('/api/sources').then(r => r.json()).then(sources => {
+    Promise.all([
+        fetch('/api/sources').then(r => r.json()),
+        // Virtual sources too, so ones created or started elsewhere appear;
+        // if the list cannot be had, keep the last one.
+        fetch('/api/virtual-sources').then(r => r.json())
+            .then(list => Array.isArray(list) ? list : rawVS).catch(() => rawVS),
+    ]).then(([sources, vsList]) => {
         const online = sources.filter(s => s.online).length;
         const el = document.getElementById('sources-stat');
         if (el) el.textContent = `${online} / ${sources.length}`;
+        rawVS = vsList;
+        const vsEl = document.getElementById('vs-stat');
+        if (vsEl) vsEl.textContent = `${vsList.filter(v => v.running ?? v.is_running).length} / ${vsList.length}`;
         // Update graph source online states
         const updated = [];
         sources.forEach(s => updated.push({ id: s.id, name: s.name, online: s.online, type: 'physical', _raw: s }));
-        rawVS.forEach(v => updated.push({ id: v.id, name: v.name, online: v.is_running, type: 'virtual', _raw: v }));
+        vsList.forEach(v => updated.push(vsGraphNode(v)));
+        // Keep the page's own list in step with the graph's: the node-click
+        // details, cable drawing and context menu look sources up in it, so
+        // a source discovered after page load was drawn but had no details.
+        graphSources.length = 0;
+        updated.forEach(s => graphSources.push(s));
         LtpRouteGraph.updateSourceData(updated);
     }).catch(() => {});
 
@@ -1793,7 +1810,7 @@ graphCanvas.addEventListener('node-context', async function(e) {
 
     if (isVS) {
         const vs = graphSources.find(s => s.id === node.id);
-        if (vs && vs._raw && vs._raw.is_running) {
+        if (vs && vs.online) {
             html += `<div class="ctx-item" onclick="hideCtxMenu();vsAction('${node.id}','stop')">Stop</div>`;
         } else {
             html += `<div class="ctx-item" onclick="hideCtxMenu();vsAction('${node.id}','start')">Start</div>`;
