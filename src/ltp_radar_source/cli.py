@@ -6,6 +6,7 @@ import argparse
 import asyncio
 import logging
 import re
+import signal
 import sys
 
 from ltp_radar_source import ld2410
@@ -188,6 +189,36 @@ async def run_source(args: argparse.Namespace) -> int:
     return 0
 
 
+async def _until_terminated(coro) -> int:
+    """Run a command; on SIGTERM cancel it so its cleanup runs, and exit 0.
+
+    systemd stops the service with SIGTERM. Without this Python dies at
+    once, the BLE link is never closed, and BlueZ keeps the radar connected
+    with no-one reading it: a connected radar stops advertising, so the next
+    start never finds it (seen on 3pi 2026-12-09 after `systemctl restart`).
+    Ctrl-C (SIGINT) already takes the cancel path through asyncio.run.
+    """
+    task = asyncio.ensure_future(coro)
+    terminated = False
+
+    def on_term() -> None:
+        nonlocal terminated
+        terminated = True
+        logger.info("SIGTERM: closing the radar link")
+        task.cancel()
+
+    loop = asyncio.get_running_loop()
+    loop.add_signal_handler(signal.SIGTERM, on_term)
+    try:
+        return await task
+    except asyncio.CancelledError:
+        if terminated:
+            return 0
+        raise
+    finally:
+        loop.remove_signal_handler(signal.SIGTERM)
+
+
 def main(argv: list[str] | None = None) -> int:
     args = parse_args(argv)
     logging.basicConfig(
@@ -217,7 +248,7 @@ def main(argv: list[str] | None = None) -> int:
         print()
 
     try:
-        return asyncio.run(runner(args))
+        return asyncio.run(_until_terminated(runner(args)))
     except KeyboardInterrupt:
         print("\nShutdown requested")
         return 0

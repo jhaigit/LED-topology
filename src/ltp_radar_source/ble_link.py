@@ -6,7 +6,9 @@ keep-alives (the same reason the thermal source reads its sensor in a
 thread). Every report is handed to a callback from that thread.
 
 Life of a connection:
-  find the radar (by address, or by advertised name prefix)
+  find the radar (by address, or by advertised name prefix); a pinned radar
+    that BlueZ still holds connected from a dead process is disconnected
+    first (a connected radar does not advertise, so no scan finds it)
   -> connect, subscribe to FFF1 notifications
   -> send the Bluetooth password (the radar sends nothing until unlocked)
   -> enable config, read the gate thresholds, engineering mode on, end config
@@ -20,7 +22,7 @@ import asyncio
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from ltp_radar_source import ld2410
@@ -44,6 +46,9 @@ DATA_TIMEOUT_S = 5.0
 # Reconnect backoff: first wait, then doubled per failure up to the cap.
 BACKOFF_FIRST_S = 1.0
 BACKOFF_MAX_S = 30.0
+# How long to give BlueZ to answer when releasing a stale connection.
+RELEASE_TIMEOUT_S = 10.0
+
 # Extra time allowed on top of a scan before giving up on it. With no
 # bluetoothd running, D-Bus spends 25 s trying to start it before bleak
 # raises (seen in the dev VM, 2026-12-08); this bounds any other stall.
@@ -54,6 +59,7 @@ BLUEZ_GRACE_S = 30.0
 class LinkStats:
     state: str = "idle"  # idle, scanning, connecting, unlocking, streaming, backoff, stopped
     connects: int = 0
+    stale_released: int = 0  # times BlueZ held the radar from a dead process
     reports: int = 0
     acks: int = 0
     bad_frames: int = 0
@@ -81,6 +87,7 @@ class RadarLink:
         data_timeout: float = DATA_TIMEOUT_S,
         backoff_first: float = BACKOFF_FIRST_S,
         backoff_max: float = BACKOFF_MAX_S,
+        release_stale: Callable[[str], Awaitable[bool]] | None = None,
     ):
         # Validate now, not on the first connect in another thread.
         self._password_cmd = ld2410.password_command(password)
@@ -94,6 +101,7 @@ class RadarLink:
         self._data_timeout = data_timeout
         self._backoff_first = backoff_first
         self._backoff_max = backoff_max
+        self._release_stale = release_stale or release_stale_connection
 
         self.stats = LinkStats()
         self._thread: threading.Thread | None = None
@@ -201,11 +209,44 @@ class RadarLink:
             BleakScanner.find_device_by_filter(match, timeout=self._scan_timeout), limit
         )
 
+    async def _released_stale(self) -> bool:
+        """Disconnect the pinned radar if BlueZ still holds it; True if it did.
+
+        BlueZ keeps a connection open after the process that made it dies
+        (SIGKILL, a crash, or an old version stopped by systemd without
+        closing the link: 3pi, 2026-12-09). The radar then stops advertising
+        and no scan finds it until `bluetoothctl disconnect`. Only done for a
+        pinned address, so a radar matched by name and used by another
+        program here is never taken from it.
+        """
+        assert self._address is not None
+        try:
+            released = await asyncio.wait_for(
+                self._release_stale(self._address), RELEASE_TIMEOUT_S
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                f"LD2410: could not check BlueZ for a stale link: no answer in {RELEASE_TIMEOUT_S:.0f} s"
+            )
+            return False
+        except Exception as e:
+            logger.warning(f"LD2410: could not check BlueZ for a stale link: {type(e).__name__}: {e}")
+            return False
+        if released:
+            self.stats.stale_released += 1
+            logger.warning(
+                f"LD2410: BlueZ still held {self._address} connected (left by a process "
+                "that did not close it); disconnected it, scanning again"
+            )
+        return released
+
     async def _session(self) -> bool:
         """One connection, start to end. Returns True if any report arrived."""
         from bleak import BleakClient
 
         device = await self._find()
+        if device is None and self._address and await self._released_stale():
+            device = await self._find()
         if device is None:
             what = self._address or f"a device named {self._name_prefix}*"
             raise RuntimeError(f"radar not found ({what})")
@@ -330,6 +371,56 @@ class RadarLink:
                 raise RuntimeError(f"no report for {self._data_timeout:.0f} s")
         if disconnected.is_set() and not self._stop.is_set():
             raise RuntimeError("radar disconnected")
+
+
+async def release_stale_connection(address: str) -> bool:
+    """If BlueZ has the device at `address` connected, disconnect it.
+
+    Asks BlueZ over the system D-Bus with dbus-fast (bleak's own D-Bus
+    library on Linux). Returns True if a connection was found and closed,
+    False if there was none, or no BlueZ/dbus-fast here.
+    """
+    try:
+        from dbus_fast import BusType, Message, MessageType
+        from dbus_fast.aio import MessageBus
+    except ImportError:
+        return False
+    bus = await MessageBus(bus_type=BusType.SYSTEM).connect()
+    try:
+        reply = await bus.call(
+            Message(
+                destination="org.bluez",
+                path="/",
+                interface="org.freedesktop.DBus.ObjectManager",
+                member="GetManagedObjects",
+            )
+        )
+        if reply.message_type == MessageType.ERROR:
+            raise RuntimeError(f"BlueZ: {reply.error_name} {reply.body}")
+        released = False
+        # One entry per adapter that has seen the radar; check them all.
+        for path, interfaces in reply.body[0].items():
+            dev = interfaces.get("org.bluez.Device1")
+            if not dev or "Address" not in dev:
+                continue
+            if dev["Address"].value.upper() != address.upper():
+                continue
+            if not (dev.get("Connected") and dev["Connected"].value):
+                continue
+            reply = await bus.call(
+                Message(
+                    destination="org.bluez",
+                    path=path,
+                    interface="org.bluez.Device1",
+                    member="Disconnect",
+                )
+            )
+            if reply.message_type == MessageType.ERROR:
+                raise RuntimeError(f"BlueZ Disconnect: {reply.error_name} {reply.body}")
+            released = True
+        return released
+    finally:
+        bus.disconnect()
 
 
 async def scan(timeout: float = SCAN_TIMEOUT_S, name_prefix: str = DEFAULT_NAME_PREFIX):

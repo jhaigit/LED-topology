@@ -15,7 +15,12 @@ import types
 import pytest
 
 from ltp_radar_source import ld2410
-from ltp_radar_source.ble_link import CHAR_NOTIFY, CHAR_WRITE, RadarLink
+from ltp_radar_source.ble_link import (
+    CHAR_NOTIFY,
+    CHAR_WRITE,
+    RadarLink,
+    release_stale_connection,
+)
 
 PARAMS = ld2410.RadarParams(
     8, 8, 8, [50, 50, 40, 30, 20, 15, 15, 15, 15], [0, 0, 40, 40, 30, 30, 20, 20, 20], 5
@@ -127,8 +132,13 @@ def radar(monkeypatch):
     return r
 
 
+async def no_stale_link(address):
+    return False
+
+
 def make_link(reports, **kw):
     kw.setdefault("on_params", None)
+    kw.setdefault("release_stale", no_stale_link)
     kw = {
         "scan_timeout": 0.5,
         "ack_timeout": 0.5,
@@ -310,3 +320,149 @@ def test_streams_even_if_thresholds_cannot_be_read(radar):
     finally:
         link.stop()
     assert got == [] and link.stats.params is None
+
+
+# --- a pinned radar BlueZ still holds from a dead process -----------------
+
+
+def test_stale_bluez_link_is_released_and_the_radar_found(radar):
+    # A radar held connected does not advertise: scans miss it until the
+    # stale link is closed (3pi, 2026-12-09).
+    radar.found = False
+    asked = []
+
+    async def release(address):
+        asked.append(address)
+        radar.found = True  # disconnected: it advertises again
+        return True
+
+    reports = []
+    link = make_link(reports, address="AA:BB:CC:DD:EE:FF", release_stale=release)
+    link.start()
+    try:
+        assert wait_for(lambda: len(reports) >= 2)
+    finally:
+        link.stop()
+    assert asked == ["AA:BB:CC:DD:EE:FF"]
+    assert link.stats.stale_released == 1
+    assert radar.connections == 1  # found on the scan straight after
+
+
+def test_failing_stale_check_does_not_stop_the_link(radar):
+    radar.found = False
+
+    async def release(address):
+        raise RuntimeError("no BlueZ")
+
+    link = make_link([], address="AA:BB:CC:DD:EE:FF", release_stale=release)
+    link.start()
+    try:
+        assert wait_for(lambda: "radar not found" in link.stats.last_error)
+        radar.found = True
+        assert wait_for(lambda: link.stats.reports >= 2)
+    finally:
+        link.stop()
+
+
+def test_radar_found_by_name_is_never_released(radar):
+    # Without a pinned address the link cannot tell our radar from one
+    # another program here is using, so it leaves BlueZ alone.
+    radar.found = False
+    asked = []
+
+    async def release(address):
+        asked.append(address)
+        return True
+
+    link = make_link([], scan_timeout=0.05, release_stale=release)
+    link.start()
+    try:
+        assert wait_for(lambda: "radar not found" in link.stats.last_error)
+    finally:
+        link.stop()
+    assert asked == []
+
+
+class FakeVariant:
+    def __init__(self, value):
+        self.value = value
+
+
+def fake_dbus(monkeypatch, objects, disconnect_error=False):
+    """A stand-in dbus_fast holding BlueZ's managed objects."""
+    calls = []
+
+    class MessageType:
+        METHOD_RETURN = "return"
+        ERROR = "error"
+
+    class Message:
+        def __init__(self, destination, path, interface, member):
+            self.path, self.interface, self.member = path, interface, member
+
+    class Reply:
+        def __init__(self, body, message_type=MessageType.METHOD_RETURN):
+            self.body, self.message_type = body, message_type
+            self.error_name = "org.bluez.Error.Failed"
+
+    class MessageBus:
+        def __init__(self, bus_type):
+            pass
+
+        async def connect(self):
+            return self
+
+        async def call(self, msg):
+            calls.append((msg.path, msg.member))
+            if msg.member == "GetManagedObjects":
+                return Reply([objects])
+            if disconnect_error:
+                return Reply(["busy"], MessageType.ERROR)
+            return Reply([])
+
+        def disconnect(self):
+            calls.append(("bus", "closed"))
+
+    mod = types.SimpleNamespace(BusType=types.SimpleNamespace(SYSTEM=1), Message=Message, MessageType=MessageType)
+    aio = types.SimpleNamespace(MessageBus=MessageBus)
+    monkeypatch.setitem(sys.modules, "dbus_fast", mod)
+    monkeypatch.setitem(sys.modules, "dbus_fast.aio", aio)
+    return calls
+
+
+def device(address, connected):
+    return {"org.bluez.Device1": {"Address": FakeVariant(address), "Connected": FakeVariant(connected)}}
+
+
+def test_release_disconnects_only_the_connected_radar(monkeypatch):
+    calls = fake_dbus(
+        monkeypatch,
+        {
+            "/org/bluez": {"org.bluez.AgentManager1": {}},
+            "/org/bluez/hci0": {"org.bluez.Adapter1": {}},
+            "/org/bluez/hci0/dev_11_22_33_44_55_66": device("11:22:33:44:55:66", True),
+            "/org/bluez/hci0/dev_77_87_67_C8_72_86": device("77:87:67:C8:72:86", False),
+            "/org/bluez/hci1/dev_77_87_67_C8_72_86": device("77:87:67:C8:72:86", True),
+        },
+    )
+    assert asyncio.run(release_stale_connection("77:87:67:c8:72:86")) is True
+    assert ("/org/bluez/hci1/dev_77_87_67_C8_72_86", "Disconnect") in calls
+    assert not any(p.endswith("11_22_33_44_55_66") for p, _ in calls)
+    assert calls[-1] == ("bus", "closed")
+
+
+def test_release_does_nothing_when_not_connected(monkeypatch):
+    calls = fake_dbus(monkeypatch, {"/org/bluez/hci0/dev_77_87_67_C8_72_86": device("77:87:67:C8:72:86", False)})
+    assert asyncio.run(release_stale_connection("77:87:67:C8:72:86")) is False
+    assert [m for _, m in calls] == ["GetManagedObjects", "closed"]
+
+
+def test_release_reports_a_bluez_error(monkeypatch):
+    calls = fake_dbus(
+        monkeypatch,
+        {"/org/bluez/hci0/dev_77_87_67_C8_72_86": device("77:87:67:C8:72:86", True)},
+        disconnect_error=True,
+    )
+    with pytest.raises(RuntimeError, match="Disconnect"):
+        asyncio.run(release_stale_connection("77:87:67:C8:72:86"))
+    assert calls[-1] == ("bus", "closed")

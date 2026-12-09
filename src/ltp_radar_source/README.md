@@ -79,7 +79,13 @@ characteristic FFF1, commands written to FFF2 (`ble_link.py`). On every
 connection the link sends the Bluetooth password (command 0x00A8; the radar
 sends nothing until it is unlocked), then enable config, read parameters
 (0x0061, the gate thresholds), engineering mode on (0x0062, for the
-per-gate energies), end config. It then streams reports; if
+per-gate energies), end config. If a radar pinned with `--address` is not
+found, the link first asks BlueZ whether it still holds that radar connected
+from a process that died without closing the link (a connected radar does not
+advertise, so no scan can find it); if so it disconnects it and scans again
+at once. A radar found by name is never disconnected this way: it might be
+another program's. SIGTERM (how systemd stops the service) closes the link
+the same way Ctrl-C does. It then streams reports; if
 the radar disconnects, or sends nothing for 5 s, it reconnects with backoff
 (1 s doubling to 30 s). The link runs in its own thread with its own asyncio
 loop, so a slow scan or connect never stalls the render loop or mDNS.
@@ -160,7 +166,20 @@ a link that streamed and then ended (silence or disconnect, the only ways
 a link ends) counted as a failed attempt, so the reconnect wait never reset
 to 1 s. Fixed that day; the log now names the wait ("backoff 1 s after ...").
 
+Then `systemctl restart` with the radar on: the new process never found it.
+The old one had died on SIGTERM without closing the link, so BlueZ still
+held the radar connected and it had stopped advertising. The owner
+confirmed it: "dignosis seems correct and after the bluetoothctl disconnect
+it did re-connect." Fixed that day twice over: SIGTERM now closes the link,
+and a pinned radar left connected by a dead process is disconnected over
+BlueZ's D-Bus before scanning again. Neither has run on the Pi yet (only
+against a stand-in bleak and a stand-in D-Bus).
+
 ## Not verified
+
+- On 3pi: `systemctl restart` with the SIGTERM handler, and releasing a stale
+  BlueZ link (the D-Bus calls have only met a stand-in; the `bluetooth`
+  group must be allowed `Device1.Disconnect`, as it is `Connect`).
 
 - The inputs on the radar and the controller: written after the strip run.
 - Any matrix output (`gates` bars, rows repeated): only a strip has been run.

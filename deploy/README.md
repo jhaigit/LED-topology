@@ -89,6 +89,9 @@ venv/bin/ltp-radar-source --monitor -a AA:BB:CC:DD:EE:FF   # Ctrl-C to stop
 Pin the radar with `--address` on `ExecStart` once it is found, and point
 `ExecStart` at the venv the radar extra was installed into (on 3pi that is
 `.venv-3pi`, not `venv/`). See `src/ltp_radar_source/README.md`.
+If the radar is never found after a restart and the log names no stale link,
+check `bluetoothctl info <address>`: `Connected: yes` with no source running
+means BlueZ still holds it; `bluetoothctl disconnect <address>` frees it.
 
 ## Enable the services (admin)
 
