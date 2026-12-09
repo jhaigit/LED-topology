@@ -190,13 +190,12 @@ streamed 6.5 s after it started. The 30 s were in libltp's
 `ControlServer.stop()`: its loop over open connections skipped every second
 one (each closed handler removed itself from the list being iterated), and
 asyncio's `wait_closed()` waited for the skipped controller connection until
-the controller hung up. Fixed the same day for every source and sink; a
-restart should now take a few seconds plus the new process's start.
+the controller hung up. Fixed the same day for every source and sink. On
+3pi with the fix (11:34): "Stopping source" to "Source stopped" in 17 ms,
+and the new process streaming 5.0 s after the old one stopped.
 
 ## Not verified
 
-- A restart on 3pi with the `ControlServer.stop()` fix (expected: "Stopping
-  source" to "Source stopped" well under a second).
 
 - The inputs on the radar and the controller: written after the strip run.
 - Any matrix output (`gates` bars, rows repeated): only a strip has been run.
