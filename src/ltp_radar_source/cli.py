@@ -178,8 +178,8 @@ async def run_source(args: argparse.Namespace) -> int:
             if link is not None and link.stats.state != last_state:
                 last_state = link.stats.state
                 detail = link.stats.device or ""
-                if last_state == "backoff" and link.stats.last_error:
-                    detail = link.stats.last_error
+                if last_state == "backoff":
+                    detail = f"{link.stats.backoff_s:g} s after {link.stats.last_error or '?'}"
                 logger.info(f"Radar link: {last_state} {detail}".rstrip())
     finally:
         await source.stop()

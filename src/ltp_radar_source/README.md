@@ -145,16 +145,28 @@ and distance both work on the strip, presence seems to work too."
 Earlier, in a VM with no Bluetooth adapter, `--scan` reports "Bluetooth not
 available" (bluetoothd not running) and exits 1, as it should.
 
+As a systemd service on 3pi, 2026-12-09: `ltp-radar-source.service` with
+`ExecStart` pointed at 3pi's venv (`.venv-3pi`, not `venv/`) and the radar's
+address pinned. The owner: "it's running as a service now, connected and
+streaming". So the `bluetooth` group and BlueZ's D-Bus policy are enough
+under the unit's hardening (`ProtectSystem=full`, `ProtectHome=read-only`).
+
+Same day, the radar's power cut and restored under the service: the link
+saw "no report for 5 s", rescanned, got "radar not found" while it was off,
+and was streaming again 2 s after the next scan found it (thresholds read
+again). The log also showed a 30 s wait before the first rescan. That wait
+was built up partly by retries earlier in the log, but it exposed a real bug:
+a link that streamed and then ended (silence or disconnect, the only ways
+a link ends) counted as a failed attempt, so the reconnect wait never reset
+to 1 s. Fixed that day; the log now names the wait ("backoff 1 s after ...").
+
 ## Not verified
 
 - The inputs on the radar and the controller: written after the strip run.
 - Any matrix output (`gates` bars, rows repeated): only a strip has been run.
-- Long running: reconnects after the radar loses power or goes out of range
-  (tested only against the stand-in radar), and running as the systemd
-  service.
+- Long running: days as the service; reconnects after the radar goes out of
+  range (tested only against the stand-in radar).
 - What happens to `gates` and `max_range` if the radar is set to 0.2 m gates.
 - Picture orientation: which end of a strip should be "at the radar" for a
   given mounting (`--reverse` flips it).
 - Whether the radar takes a second connection while the phone app holds one.
-- The `bluetooth` group and D-Bus policy under the service unit (it has run
-  from the `ltp` account's shell).

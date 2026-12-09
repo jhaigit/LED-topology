@@ -86,7 +86,9 @@ venv/bin/ltp-radar-source --scan       # lists HLK-LD2410_xxxx with address and 
 venv/bin/ltp-radar-source --monitor -a AA:BB:CC:DD:EE:FF   # Ctrl-C to stop
 ```
 
-See `src/ltp_radar_source/README.md`.
+Pin the radar with `--address` on `ExecStart` once it is found, and point
+`ExecStart` at the venv the radar extra was installed into (on 3pi that is
+`.venv-3pi`, not `venv/`). See `src/ltp_radar_source/README.md`.
 
 ## Enable the services (admin)
 

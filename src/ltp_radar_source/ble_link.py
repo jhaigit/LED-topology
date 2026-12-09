@@ -62,6 +62,7 @@ class LinkStats:
     last_report_time: float = 0.0  # time.monotonic()
     last_error: str = ""
     device: str = ""
+    backoff_s: float = 0.0  # the wait before the next attempt, while in backoff
 
 
 class RadarLink:
@@ -135,17 +136,24 @@ class RadarLink:
             return
         backoff = self._backoff_first
         while not self._stop.is_set():
-            streamed = False
+            # Counted here, not taken from the session's return value: a
+            # working link almost always ends by raising (the radar went
+            # silent or disconnected), and that must still count as having
+            # streamed, or the wait grows with every drop of a good link up
+            # to the 30 s cap (found from a 3pi power-cut log, 2026-12-09).
+            reports_before = self.stats.reports
             try:
-                streamed = await self._until_stopped(self._session())
+                await self._until_stopped(self._session())
             except Exception as e:  # bleak raises many kinds; all mean "retry"
                 self.stats.last_error = f"{type(e).__name__}: {e}"
                 logger.warning(f"LD2410 link: {self.stats.last_error}")
             if self._stop.is_set():
                 break
+            streamed = self.stats.reports > reports_before
             # A session that delivered data was a working link: start the
             # backoff over. Repeated failures back off further.
             backoff = self._backoff_first if streamed else min(backoff * 2, self._backoff_max)
+            self.stats.backoff_s = backoff
             self.stats.state = "backoff"
             await self._sleep(backoff)
 

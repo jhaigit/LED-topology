@@ -189,6 +189,54 @@ def test_reconnects_after_disconnect(radar):
     assert commands(radar).count(ld2410.CMD_BT_PASSWORD) == radar.connections
 
 
+def record_backoffs(link):
+    """Wrap the link's sleep to record every reconnect wait it takes."""
+    waits = []
+    sleep = link._sleep
+
+    async def recording_sleep(seconds):
+        if link.stats.state == "backoff":
+            waits.append(seconds)
+        await sleep(seconds)
+
+    link._sleep = recording_sleep
+    return waits
+
+
+def test_backoff_starts_over_after_a_link_that_streamed(radar):
+    # A working link ends by raising ("radar disconnected"); that must not
+    # count as a failure, or the wait creeps up to the cap over a day of
+    # drops.
+    radar.drop_after = 3
+    link = make_link([], backoff_first=0.05, backoff_max=10.0)
+    waits = record_backoffs(link)
+    link.start()
+    try:
+        assert wait_for(lambda: len(waits) >= 4)
+    finally:
+        link.stop()
+    assert waits[:4] == [0.05] * 4
+
+
+def test_backoff_after_streaming_then_silence_is_the_first_wait(radar):
+    # A radar losing power: reports stop and the link sees silence.
+    reports = []
+    link = make_link(reports, backoff_first=0.05, backoff_max=10.0)
+    waits = record_backoffs(link)
+    link.start()
+    try:
+        assert wait_for(lambda: len(reports) >= 3)
+        radar.silent = True
+        assert wait_for(lambda: len(waits) >= 2)
+    finally:
+        link.stop()
+    # First wait after the streaming link died is the short one; then the
+    # silent sessions that follow back off.
+    assert waits[0] == 0.05
+    assert waits[1] == 0.1
+    assert "no report" in link.stats.last_error
+
+
 def test_wrong_password_is_reported_and_retried(radar):
     radar.password = "Secret"
     reports = []
