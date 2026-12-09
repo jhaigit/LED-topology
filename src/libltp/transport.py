@@ -257,8 +257,12 @@ class ControlServer:
 
     async def stop(self) -> None:
         """Stop the server."""
-        # Close all connections FIRST to unblock handlers waiting on readline()
-        for conn in self._connections:
+        # Close all connections FIRST to unblock handlers waiting on readline().
+        # Iterate over a copy: each closed handler removes itself from the
+        # list, which made a loop over the list itself skip every second
+        # connection; wait_closed() below (Python 3.12+) then waited for that
+        # client to hang up (30 s restarting the radar source, 2026-12-09).
+        for conn in list(self._connections):
             await conn.close()
         self._connections.clear()
 

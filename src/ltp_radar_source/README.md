@@ -172,14 +172,31 @@ held the radar connected and it had stopped advertising. The owner
 confirmed it: "dignosis seems correct and after the bluetoothctl disconnect
 it did re-connect." Fixed that day twice over: SIGTERM now closes the link,
 and a pinned radar left connected by a dead process is disconnected over
-BlueZ's D-Bus before scanning again. Neither has run on the Pi yet (only
-against a stand-in bleak and a stand-in D-Bus).
+BlueZ's D-Bus before scanning again.
+
+The release, on 3pi the same day: the restart onto that code was still a
+SIGTERM to the old code, which left the radar held. The new process logged
+"BlueZ still held 77:87:67:C8:72:86 connected ...; disconnected it, scanning
+again", found the radar on the next scan 1.4 s later, and streamed 3.3 s
+after that. So the `bluetooth` group may call `Device1.Disconnect` under the
+service.
+
+Then one more `systemctl restart`, now a SIGTERM to the new code: the old
+process logged "SIGTERM: closing the radar link" (11:24:08) and the new one
+found the radar with no stale link to release, streaming at 11:24:45. The
+owner: "the restart took a while". The journal showed 30.2 s between
+"Stopping source" and "Source stopped" in the old process; the new one
+streamed 6.5 s after it started. The 30 s were in libltp's
+`ControlServer.stop()`: its loop over open connections skipped every second
+one (each closed handler removed itself from the list being iterated), and
+asyncio's `wait_closed()` waited for the skipped controller connection until
+the controller hung up. Fixed the same day for every source and sink; a
+restart should now take a few seconds plus the new process's start.
 
 ## Not verified
 
-- On 3pi: `systemctl restart` with the SIGTERM handler, and releasing a stale
-  BlueZ link (the D-Bus calls have only met a stand-in; the `bluetooth`
-  group must be allowed `Device1.Disconnect`, as it is `Connect`).
+- A restart on 3pi with the `ControlServer.stop()` fix (expected: "Stopping
+  source" to "Source stopped" well under a second).
 
 - The inputs on the radar and the controller: written after the strip run.
 - Any matrix output (`gates` bars, rows repeated): only a strip has been run.
