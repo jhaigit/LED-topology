@@ -260,7 +260,7 @@ async def test_rule_fires_on_a_source_input(controller_rig):
 # --- the web UI --------------------------------------------------------------
 
 
-def _web_client(inputs: InputEventManager):
+def _web_client(inputs: InputEventManager, rules=(), sinks=()):
     from ltp_controller.keystore import KeyStore
     from ltp_controller.security import AuthManager, WebSecuritySettings, hash_password
     from ltp_controller.web.app import create_app
@@ -271,8 +271,9 @@ def _web_client(inputs: InputEventManager):
         controls=[], control_values={}, to_dict=lambda: {"id": "src-1", "name": "Hall Radar"},
     )
     controller = MagicMock()
-    controller.sinks = []
+    controller.sinks = list(sinks)
     controller.sources = [source]
+    controller.sink_group_manager.groups = []
     controller.fleets = []
     controller.get_sink = lambda i: None
     controller.get_source = lambda i: source if i == "src-1" else None
@@ -283,7 +284,7 @@ def _web_client(inputs: InputEventManager):
         ), secret_key=b"t" * 32,
         secure_cookies=False, public_read=True,
     )
-    rule_engine = MagicMock(rules=[])
+    rule_engine = MagicMock(rules=list(rules))
     app = create_app(
         controller=controller, router=MagicMock(routes=[]), web_security=settings,
         keystore=KeyStore(), input_manager=inputs, rule_engine=rule_engine,
@@ -323,3 +324,33 @@ def test_web_lists_source_inputs():
 
     page = client.get("/sources").get_data(as_text=True)
     assert 'id="inputs-src-1"' in page and "js/device-inputs.js" in page
+
+
+def test_rules_are_shown_in_words():
+    """As the owner's 2026-12-08 rule read: "When: Input 0 on LD2410C Radar
+    equals True / Then: Fill d6f5554a-... with" (an id, and no colour text)."""
+    from ltp_controller.rules import Rule
+
+    inputs = InputEventManager(MagicMock(), None)
+    inputs._load_input_states("src-1", [{"id": 0, "name": "presence", "type": "motion"}])
+    sink = SimpleNamespace(id="d6f5554a", name="Office Light")
+    rules = [
+        Rule.create(
+            "OfficeLight",
+            Trigger(type=TriggerType.INPUT_CHANGE, sink_id="src-1", input_id=0,
+                    comparison=ComparisonOp.EQUALS, value=True),
+            [
+                Action(type=ActionType.FILL_SOLID, target_id="d6f5554a", value={"color": "#ffaa00"}),
+                Action(type=ActionType.FILL_SOLID, target_id="gone-sink", value=[0, 128, 255]),
+                Action(type=ActionType.FILL_SOLID, target_id="d6f5554a", value="#102030"),
+            ],
+        )
+    ]
+    page = _web_client(inputs, rules, [sink]).get("/rules").get_data(as_text=True)
+    text = " ".join(page.split())
+    assert "<strong>presence</strong> (input 0) on <strong>Hall Radar</strong>" in text
+    assert "equals <strong>true</strong>" in text
+    assert "Fill <strong>Office Light</strong> with" in text
+    assert "<code>#FFAA00</code>" in text
+    assert 'Fill <strong class="id-value">gone-sink</strong>' in text  # unknown: the id
+    assert "<code>#0080FF</code>" in text and "<code>#102030</code>" in text

@@ -2250,12 +2250,29 @@ def create_app(
             for s in (sequence_manager.sequences if sequence_manager else [])
         ]
 
+        # For showing rules in words: any id a trigger or action names, and
+        # each device's input names, as far as they are known.
+        group_data = [
+            {"id": g.id, "name": g.name} for g in list(controller.sink_group_manager.groups)
+        ]
+        names = {
+            d["id"]: d["name"]
+            for d in group_data + routes_data + vs_data + seq_data
+        }
+        names.update(device_names)
+        input_names = {
+            device_id: {inp.input_id: inp.name for inp in inputs}
+            for device_id, inputs in (input_manager.get_all_inputs() if input_manager else {}).items()
+        }
+
         return render_template(
             "rules.html",
             rules=rule_engine.rules if rule_engine else [],
             sinks=sinks_data,
             input_devices=input_devices,
             device_names=device_names,
+            names=names,
+            input_names=input_names,
             routes=routes_data,
             virtual_sources=vs_data,
             sequences=seq_data,

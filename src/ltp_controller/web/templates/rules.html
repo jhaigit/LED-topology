@@ -3,6 +3,10 @@
 {% block title %}Rules - LTP Controller{% endblock %}
 
 {% block content %}
+{# Rules in words: names for ids, values as typed, colours as swatch + hex. #}
+{% macro name_of(id) %}{% if id in names %}<strong>{{ names[id] }}</strong>{% else %}<strong class="id-value">{{ id }}</strong>{% endif %}{% endmacro %}
+{% macro show_value(v) %}{% if v is sameas true %}true{% elif v is sameas false %}false{% elif v is none %}(nothing){% else %}{{ v }}{% endif %}{% endmacro %}
+{% macro show_color(v) %}{% set c = v.color if v is mapping else v %}{% if c is string %}<span class="color-swatch" style="background:{{ c }}"></span> <code>{{ c | upper }}</code>{% elif c is iterable and c | length >= 3 %}{% set hex = '#%02X%02X%02X' | format(c[0] | int, c[1] | int, c[2] | int) %}<span class="color-swatch" style="background:{{ hex }}"></span> <code>{{ hex }}</code>{% else %}<code>white (no colour set)</code>{% endif %}{% endmacro %}
 <div class="page-header">
     <div>
         <h1>Rules</h1>
@@ -37,13 +41,14 @@
                     {% set cp = rule.trigger.cron.split() %}
                     At <strong>{{ '%02d' | format(cp[1]|int) }}:{{ '%02d' | format(cp[0]|int) }}</strong>{% if rule.trigger.days %} on <strong>{{ rule.trigger.days | join(', ') }}</strong>{% else %} daily{% endif %}{% if rule.trigger.jitter_minutes %} (&plusmn;{{ rule.trigger.jitter_minutes }}m jitter){% endif %}
                     {% else %}
-                    Input <strong>{{ rule.trigger.input_id }}</strong>
-                    on {% if rule.trigger.sink_id in device_names %}<strong>{{ device_names[rule.trigger.sink_id] }}</strong>{% else %}<strong class="id-value">{{ rule.trigger.sink_id }}</strong>{% endif %}
+                    {% set iname = (input_names.get(rule.trigger.sink_id) or {}).get(rule.trigger.input_id) %}
+                    {% if iname %}<strong>{{ iname }}</strong> (input {{ rule.trigger.input_id }}){% else %}Input <strong>{{ rule.trigger.input_id }}</strong>{% endif %}
+                    on {{ name_of(rule.trigger.sink_id) }}
                     {% if rule.trigger.comparison == 'changed_to' %}changes to{% endif %}
                     {% if rule.trigger.comparison == 'changed_from' %}changes from{% endif %}
                     {% if rule.trigger.comparison == 'eq' %}equals{% endif %}
                     {% if rule.trigger.comparison == 'ne' %}does not equal{% endif %}
-                    <strong>{{ rule.trigger.value }}</strong>
+                    <strong>{{ show_value(rule.trigger.value) }}</strong>
                     {% endif %}
                 </span>
             </div>
@@ -52,16 +57,16 @@
                 <ul>
                     {% for action in rule.actions %}
                     <li>
-                        {% if action.type == 'set_control' %}Set <strong>{{ action.control_id }}</strong> to <strong>{{ action.value }}</strong> on <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'enable_route' %}Enable route <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'disable_route' %}Disable route <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'enable_source' %}Enable source <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'disable_source' %}Disable source <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'set_pixel' %}Set pixel <strong>{{ action.value.index }}</strong> to <span class="color-swatch" style="background:{{ action.value.color }}"></span> on <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'fill_solid' %}Fill <strong class="id-value">{{ action.target_id }}</strong> with <span class="color-swatch" style="background:{{ action.value.color }}"></span>{% endif %}
-                        {% if action.type == 'clear' %}Clear <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'start_sequence' %}Start sequence <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
-                        {% if action.type == 'stop_sequence' %}Stop sequence <strong class="id-value">{{ action.target_id }}</strong>{% endif %}
+                        {% if action.type == 'set_control' %}Set <strong>{{ action.control_id }}</strong> to <strong>{{ show_value(action.value) }}</strong> on {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'enable_route' %}Enable route {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'disable_route' %}Disable route {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'enable_source' %}Enable source {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'disable_source' %}Disable source {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'set_pixel' %}Set pixel <strong>{{ action.value.index if action.value is mapping else '?' }}</strong> of {{ name_of(action.target_id) }} to {{ show_color(action.value) }}{% endif %}
+                        {% if action.type == 'fill_solid' %}Fill {{ name_of(action.target_id) }} with {{ show_color(action.value) }}{% endif %}
+                        {% if action.type == 'clear' %}Clear {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'start_sequence' %}Start sequence {{ name_of(action.target_id) }}{% endif %}
+                        {% if action.type == 'stop_sequence' %}Stop sequence {{ name_of(action.target_id) }}{% endif %}
                     </li>
                     {% endfor %}
                 </ul>
