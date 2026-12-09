@@ -12,12 +12,15 @@ Restart=on-failure
 RestartSec=5
 
 # Hardening: the controller needs no privileges. It writes only its config
-# dir (session secret key + auto-generated TLS cert live there).
+# dir (session secret key + auto-generated TLS cert live there) and its
+# config file, which the UI's "Save Config" rewrites in place (keep it 0600:
+# it holds password hashes and tokens). Without the file listed here the
+# save fails with "Read-only file system" (block, 2026-12-09).
 NoNewPrivileges=yes
 PrivateTmp=yes
 ProtectSystem=full
 ProtectHome=read-only
-ReadWritePaths=/home/ltp/.config/ltp
+ReadWritePaths=/home/ltp/.config/ltp /home/ltp/controller.yaml
 
 [Install]
 WantedBy=multi-user.target
