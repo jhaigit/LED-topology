@@ -29,7 +29,7 @@ import shutil
 
 import pytest
 
-from ltp_serial_cli.protocol import CMD_HELLO, LtpPacket, LtpProtocol
+from ltp_serial_cli.protocol import CMD_HELLO, CMD_INFO_RESPONSE, INFO_BUILD, LtpPacket, LtpProtocol
 
 from .stream_host import SKETCH, Board, Streamed, build
 
@@ -346,3 +346,18 @@ def test_both_builds_are_the_same_firmware_version(exe, exe_without):
     for build_of in (exe, exe_without):
         [hello] = [r for r in Board(build_of).run()[0] if isinstance(r, LtpPacket) and r.cmd == CMD_HELLO]
         assert hello.payload[2] == FIRMWARE_VERSION
+
+
+def build_name(build_of):
+    """The firmware name the build info gives (INFO_BUILD): the first of its strings."""
+    steps = Board(build_of).send(P.build_get_info(INFO_BUILD)).run()
+    [info] = [r for r in steps[1] if isinstance(r, LtpPacket) and r.cmd == CMD_INFO_RESPONSE]
+    return bytes(info.payload).split(b"\0")[0].decode()
+
+
+def test_the_build_info_says_whether_the_display_is_built_in(exe, exe_without):
+    # The owner, 2026-12-11, debugging a display that stayed blank after its
+    # splash screen: "add +LCD to the build info", so `info` tells which build
+    # a board runs.
+    assert build_name(exe) == "ltp-stream+LCD"
+    assert build_name(exe_without) == "ltp-stream"

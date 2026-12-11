@@ -335,4 +335,15 @@
 #define MAX_PAYLOAD_SIZE        COMMAND_PAYLOAD_SIZE
 #endif
 
+// The firmware's name as the build info gives it (INFO_BUILD, `info` in the
+// CLI): "+LCD" after it when the status display is built in, so the host can
+// tell which build a board runs. The display is never read, so the firmware
+// cannot say whether one is fitted, only that it is built to drive one.
+// Fifteen characters at most: sendInfoBuild() cuts the rest.
+#if HAS_STATUS_LCD
+#define FIRMWARE_BUILD_NAME     FIRMWARE_NAME "+LCD"
+#else
+#define FIRMWARE_BUILD_NAME     FIRMWARE_NAME
+#endif
+
 #endif // LTP_STREAM_SERIAL_CONFIG_H

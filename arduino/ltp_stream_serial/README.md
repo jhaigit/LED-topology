@@ -239,14 +239,22 @@ With the first LED on the right the picture is mirrored left to right.
 
 Optional, and the Teensy 4.0 build's alone: a 16 x 2 character LCD on a
 SparkFun SerLCD v2.5 serial backpack (three wires: 5V, GND, RX) that shows
-what the controller is doing. Added 2026-12-10, firmware 1.2. **Not yet run
-on the board.** The firmware side is tested on the host (see
-[Tests](#tests)); the wiring below is as designed, not as built.
+what the controller is doing. Added 2026-12-10, firmware 1.2. **Working on
+the board since 2026-12-11** (owner: "LCD is working"); at first it showed
+its splash screen and then stayed blank. The firmware side is also tested on
+the host (see [Tests](#tests)). The wiring below is as designed; how it was
+built, and what cleared the blank screen, is not recorded here.
 
 The display in hand (owner, 2026-12-10): no version printed on it, "12-4-09" on
 the back, a PIC on the board, and a splash screen at power-up that says 2.5.
 So it is the SerLCD v2.5 this was written for, and its splash screen is
 switched on.
+
+Which build a board runs: `python -m ltp_serial_cli /dev/ttyACM0 info`
+gives `Firmware: ltp-stream+LCD` under "Build" when the display code is
+built in, `ltp-stream` when it is not (added 2026-12-11). It says what the
+firmware is built to drive, not whether a display is fitted: the display is
+never read.
 
 What it shows:
 

@@ -384,10 +384,10 @@ static void sendInfoAll() {
 
 static void sendInfoBuild() {
     const uint8_t maxLen = 15;
-    uint8_t total = textLength(FIRMWARE_NAME, maxLen) + textLength(GIT_COMMIT, maxLen)
+    uint8_t total = textLength(FIRMWARE_BUILD_NAME, maxLen) + textLength(GIT_COMMIT, maxLen)
                   + textLength(BUILD_DATE, maxLen) + 3;
     streamBegin(CMD_INFO_RESPONSE, total);
-    streamText(FIRMWARE_NAME, maxLen);
+    streamText(FIRMWARE_BUILD_NAME, maxLen);
     streamText(GIT_COMMIT, maxLen);
     streamText(BUILD_DATE, maxLen);
     streamEnd();
