@@ -15,7 +15,8 @@
  *     enough for the extended patterns of LtpStreamFx. Set up for a 16 x 16
  *     WS2812 matrix behind a 74AHCT125; the circuit is drawn in its section
  *     below. It alone can also keep frames in RAM and take pixel data, when
- *     its frame_buffer control is on (HAS_FRAME_BUFFER).
+ *     its frame_buffer control is on (HAS_FRAME_BUFFER), and it alone has a
+ *     status display, a 16 x 2 serial LCD on pin 1 (HAS_STATUS_LCD).
  */
 
 #ifndef LTP_STREAM_SERIAL_CONFIG_H
@@ -28,7 +29,7 @@
 #define SERIAL_BAUD             115200
 
 #define FIRMWARE_VERSION_MAJOR  1
-#define FIRMWARE_VERSION_MINOR  1   // 1.1: frame_buffer control on the Teensy 4.0
+#define FIRMWARE_VERSION_MINOR  2   // 1.1: frame_buffer control on the Teensy 4.0. 1.2: its status display
 #define FIRMWARE_NAME           "ltp-stream"
 
 // Without a frame buffer, no command this firmware acts on carries more than
@@ -114,6 +115,8 @@
 #define HAS_LOAD_CONTROL        0
 // 2 KB of RAM: no frame buffer, which is why this firmware exists.
 #define HAS_FRAME_BUFFER        0
+// One UART, and it is the host link: no status display.
+#define HAS_STATUS_LCD          0
 
 // Heartbeat on the built-in LED (D13), free because nothing here uses SPI.
 #define HEARTBEAT_PIN           13
@@ -151,6 +154,8 @@
 #define HAS_LPD8806             1
 #define HAS_LOAD_CONTROL        0
 #define HAS_FRAME_BUFFER        0
+// The status display is the Teensy 4.0 build's (status_lcd.h).
+#define HAS_STATUS_LCD          0
 
 // ============================================================================
 // TEENSY 4.x (Teensy 4.0)
@@ -176,6 +181,28 @@
 //    C2  1000 uF electrolytic, 10 V or more, across +5 V and GND where power
 //        enters the panel.
 //    Unused gates: pins 4, 5, 9, 10, 12 and 13 to GND; pins 6, 8 and 11 open.
+//
+// With the status display (HAS_STATUS_LCD, further down), gate 2 of the same
+// chip carries the text to it, and pin 5 is no longer tied to GND:
+//
+//    Teensy 4.0               74AHCT125, gate 2                 SerLCD v2.5
+//
+//    3.3 V ----------[R3]--+                                    5V  --- +5 V
+//                    10k   |   +---------+                      GND --- 0 V
+//    pin 1 (TX1) ----------+---| 5  2A   |
+//    3.3 V logic               |    2Y 6 |--------------------- RX
+//                    GND ------| 4  2OE  |
+//                              +---------+
+//
+//   R3         holds the buffer's input high, which is how a serial line
+//              rests, while the Teensy is not driving the pin: in reset and
+//              while it is programmed. Without it the display is fed noise,
+//              and it takes some bytes as orders to change settings that it
+//              stores (its baud rate among them). To the Teensy's 3.3 V pin,
+//              not to 5 V.
+//   gate 2     The display runs on 5 V and its data sheet asks for "TTL
+//              level" without a figure; behind the buffer the question of
+//              whether 3.3 V is enough does not arise.
 //
 // What each part is for:
 //   74AHCT125  A WS2812B on 5 V needs 3.5 V (0.7 x its supply) to see a high
@@ -251,6 +278,46 @@
 // more; with it off there is no such number.
 #define HAS_FRAME_BUFFER        1
 #define FRAME_BUFFER_PIXELS     (PANEL_COLUMNS * PANEL_ROWS)
+
+// The status display: a 16 x 2 character LCD behind a SparkFun SerLCD v2.5
+// serial backpack, showing the pattern, the LEDs the controller is set up
+// for and the frame rate (status_lcd.h says what, and why it costs the LEDs
+// nothing). 0 here leaves it out of the build altogether, and pins 0 and 1
+// alone. A build without a display fitted may leave it at 1: the text then
+// goes out of pin 1 to nobody. The #ifndef lets a build say so from outside
+// (-DHAS_STATUS_LCD=0), which is how the tests build both.
+#ifndef HAS_STATUS_LCD
+#define HAS_STATUS_LCD          1
+#endif
+
+// The display's data comes from a UART of its own, so this is a UART
+// transmit pin other than the WS2812's: 1, 8, 17 or 20 while the WS2812 has
+// 14. The UART's receive pin goes with it and is not used: 0 with pin 1 (7
+// with 8, 16 with 17, 21 with 20). Leave that pin unconnected.
+#define STATUS_LCD_TX_PIN       1
+
+// The SerLCD's baud rate as it leaves the factory. It can be set higher, but
+// only by an order it stores, and 9600 is plenty: a whole screen is 36 bytes.
+#define STATUS_LCD_BAUD         9600
+
+// Nothing is sent for this long after power-up. The display shows its splash
+// screen for the first 500 ms and its data sheet does not say what it makes
+// of characters that arrive meanwhile, except that one of them resets its
+// baud rate.
+#define STATUS_LCD_STARTUP_MS   1000
+
+// How often the screen is put together again and compared with what the
+// display shows: the longest a change of pattern waits to be seen.
+#define STATUS_LCD_INTERVAL_MS  250
+
+// How long line 2 shows the LEDs before it shows the counts, and back.
+#define STATUS_LCD_PAGE_MS      4000
+
+// How often the whole screen is sent whether it changed or not. The display
+// cannot be asked what it shows, so this is what puts right a display that
+// was switched on after the controller or lost a character: the longest it
+// stays wrong.
+#define STATUS_LCD_REPAINT_MS   10000
 
 #else
 #error "ltp_stream_serial supports ATmega328P (Uno, Nano), Teensy 3.x and Teensy 4.x"

@@ -23,14 +23,19 @@ HARNESS_SRC = HERE / "stream_host_harness.cpp"
 STUBS = HERE / "stream_host"
 
 
-def build(directory):
-    """Compile the sketch for the host. Sanitizers abort on a bad access or overflow."""
-    exe = Path(directory) / "stream_host_harness"
+def build(directory, status_lcd=True):
+    """Compile the sketch for the host. Sanitizers abort on a bad access or overflow.
+
+    status_lcd=False builds it as config.h does with HAS_STATUS_LCD 0: no
+    status display.
+    """
+    exe = Path(directory) / ("stream_host_harness" if status_lcd else "stream_host_harness_no_lcd")
     subprocess.run(
         ["g++", "-std=gnu++17", "-O1", "-Wall", "-Wextra", "-Werror", "-Wno-unused-function",
          "-fsanitize=undefined,address", "-fno-sanitize-recover=undefined",
          "-D__IMXRT1062__",          # config.h: the Teensy 4.x section
          "-DSTREAM_HOST_PLATFORM",   # the sketch: platform_host.h, not a board
+         *([] if status_lcd else ["-DHAS_STATUS_LCD=0"]),
          f"-I{STUBS}", f"-I{SKETCH}", f"-I{LIB}", f"-I{PROTOCOL_LIB}",
          str(HARNESS_SRC), str(LIB / "ltp_fx.cpp"), str(PROTOCOL_LIB / "ltp_protocol.cpp"),
          "-o", str(exe)],
@@ -83,11 +88,17 @@ def _triplets(raw):
 
 
 def _parse(raw):
-    """(layout, steps): each step a list of records, replies as LtpPacket."""
+    """(layout, steps, lcd): each step a list of records, replies as LtpPacket.
+
+    What went to the status display is kept apart, so that a step lists what
+    the LEDs and the host got and nothing else: lcd[i] is the bytes sent to
+    the display during steps[i].
+    """
     assert raw[0:1] == b"I"
     layout = Layout(*struct.unpack_from("<4H", raw, 1))
     at = 9
     steps, step = [], []
+    lcd, lcd_step = [], bytearray()
     parser = LtpProtocol()
     while at < len(raw):
         kind = raw[at:at + 1]
@@ -95,6 +106,13 @@ def _parse(raw):
         if kind == b".":
             steps.append(step)
             step = []
+            lcd.append(bytes(lcd_step))
+            lcd_step = bytearray()
+        elif kind == b"L":
+            (length,) = struct.unpack_from("<H", raw, at)
+            at += 2
+            lcd_step += raw[at:at + length]
+            at += length
         elif kind == b"S":
             led_type, count, total = struct.unpack_from("<BHH", raw, at)
             order = tuple(raw[at + 5:at + 8])
@@ -119,9 +137,10 @@ def _parse(raw):
             at += length
         else:
             raise AssertionError(f"unknown record {kind!r} at {at - 1}")
-    if step:            # a restart ends the run inside a step
+    if step or lcd_step:    # a restart ends the run inside a step
         steps.append(step)
-    return layout, steps
+        lcd.append(bytes(lcd_step))
+    return layout, steps, lcd
 
 
 class Board:
@@ -132,6 +151,7 @@ class Board:
         self.eeprom = eeprom
         self.script = bytearray()
         self.layout = None
+        self.lcd = None     # after run(): the bytes sent to the status display, by step
 
     def send(self, *packets):
         """Packets from the host, all there when the firmware next looks. One step."""
@@ -144,9 +164,30 @@ class Board:
         self.script += b"R" + struct.pack("<H", ms)
         return self
 
+    def display_takes(self, bytes_per_ms):
+        """The status display's UART sends this many bytes a millisecond from
+        now on: 1 at first (9600 baud), 0 for one that takes no more once its
+        buffer is full. One step."""
+        self.script += b"D" + struct.pack("<H", bytes_per_ms)
+        return self
+
+    def cut_frames(self, count):
+        """That many of the next stream frames do not go out whole. One step."""
+        self.script += b"C" + struct.pack("<H", count)
+        return self
+
+    def load(self, percent):
+        """The load stream frames report from now on. One step."""
+        self.script += b"O" + struct.pack("<H", percent)
+        return self
+
     def run(self):
-        """Steps of records: [0] is power-up, then one per send() or wait()."""
+        """Steps of records: [0] is power-up, then one per call above.
+
+        A run in which the sketch wrote to a display UART with no room - where
+        the board would have stopped to wait - fails here.
+        """
         command = [str(self.exe)] + ([str(self.eeprom)] if self.eeprom else [])
         raw = subprocess.run(command, input=bytes(self.script), check=True, capture_output=True).stdout
-        self.layout, steps = _parse(raw)
+        self.layout, steps, self.lcd = _parse(raw)
         return steps

@@ -38,6 +38,7 @@ The ESP32 version, on WiFi, is `ltp_stream_esp32`.
 | WS2812 frame time | 102 us per pixel | 30 us per pixel plus the calculation | 30 us per pixel |
 | Patterns | 12 | 12 | 18 |
 | Frame buffer as an option | no | no | yes: WS2812, up to 256 pixels |
+| Status display | none | none | optional: a 16 x 2 serial LCD on pin 1 |
 | Settings | EEPROM, address 128 | EEPROM, address 128 | EEPROM (emulated in flash), address 128 |
 
 The 328P wiring is that of `ltp_328p_dual`, and the settings live at a
@@ -84,6 +85,9 @@ the panel shows the patterns (see Teensy 4.0 under "How the frame is sent").
 | U1 pin 7 (GND) | GND |
 | U1 pins 4, 5, 9, 10, 12, 13 (inputs of the unused gates) | GND |
 | U1 pins 6, 8, 11 (outputs of the unused gates) | not connected |
+
+With the [status display](#status-display) fitted, gate 2 (pins 4, 5, 6) is
+no longer unused: its connections are in that section.
 | Panel 5V and GND | the supply; C2 across them |
 | Teensy GND | GND of the supply |
 | Teensy VIN | not connected while USB powers the Teensy |
@@ -230,6 +234,108 @@ With the first LED on the right the picture is mirrored left to right.
      calculate about 0.3 V at Teensy pin 14 and about 0.5 V at 74AHCT125
      pin 3 (not measured). 0 V at pin 14 is no signal from the Teensy; the
      voltage at pin 14 but not at pin 3 is the buffer.
+
+### Status display
+
+Optional, and the Teensy 4.0 build's alone: a 16 x 2 character LCD on a
+SparkFun SerLCD v2.5 serial backpack (three wires: 5V, GND, RX) that shows
+what the controller is doing. Added 2026-12-10, firmware 1.2. **Not yet run
+on the board.** The firmware side is tested on the host (see
+[Tests](#tests)); the wiring below is as designed, not as built.
+
+The display in hand (owner, 2026-12-10): no version printed on it, "12-4-09" on
+the back, a PIC on the board, and a splash screen at power-up that says 2.5.
+So it is the SerLCD v2.5 this was written for, and its splash screen is
+switched on.
+
+What it shows:
+
+| Line | Shows | Examples |
+| --- | --- | --- |
+| 1 | The pattern on show (`local_mode`), with `cycle` at the right while cycle mode steps through the patterns. `Host pixels` while the LEDs show pixels the host sent (`frame_buffer` on) | `Rainbow`<br>`Fireworks  cycle`<br>`Host pixels` |
+| 2, for 4 s | The LEDs the controller is set up for. A matrix as columns x rows, then how it is wired: `S` serpentine, `V` along columns, `B` first LED in the bottom row. A strip as its count. Then the chip, or its first letters where the name does not fit | `16x16 S   WS2812`<br>`60 px     APA102`<br>`16x16 SVB    LPD` |
+| 2, for the next 4 s | Frames per second, and beside it: `load`, the share of each pixel's time on the wire that went into calculating it (the `load` control; WS2812 with `frame_buffer` off), or `buffer` with `frame_buffer` on. Once a frame has been cut short, `cut` and how many since power-up, from then on | `62 fps  load 21%`<br>`62 fps    buffer`<br>`62 fps 21% cut 3` |
+
+A change of pattern or of the LEDs shows within a quarter of a second.
+
+**Wiring.** The display's data goes through gate 2 of U1, which was unused:
+
+| From | To |
+| --- | --- |
+| Teensy pin 1 (TX1) | U1 pin 5 (2A). **Take pin 5 off GND first**: as built, it is tied there with the other unused inputs |
+| R3, 10 kΩ | from U1 pin 5 to the Teensy's 3.3 V pin |
+| U1 pin 4 (2OE) | GND, where it is already |
+| U1 pin 6 (2Y) | the display's RX |
+| Display 5V and GND | the 5 V supply |
+| Teensy pin 0 | nothing: it is the receive pin of the same UART, and is not used |
+
+- The buffer, because the display runs on 5 V and its data sheet asks for
+  "TTL level" on RX without giving a figure. Behind the buffer the question
+  of whether the Teensy's 3.3 V is enough does not arise.
+- R3 holds the buffer's input high, which is how a serial line rests, while
+  the Teensy is not driving pin 1: in reset and while it is programmed.
+  Without it the display is fed noise at those moments. To the 3.3 V pin,
+  not to 5 V: nothing on the 5 V side leads back to a Teensy pin.
+- The display draws about 60 mA with its backlight on and 3 mA with it off
+  (data sheet), from the 5 V supply.
+
+**The display's own settings.** The SerLCD keeps its baud rate, backlight
+level, LCD type and splash screen in its own EEPROM, and changes them when it
+receives the byte 0x7C followed by another. The firmware never sends 0x7C;
+whatever is not a printable character, and `|` (which is 0x7C), goes out as
+`?`. Noise on RX can still be taken for such an order, which is what R3 is
+for. A display that has ended up at another baud rate shows nothing or
+rubbish. Its data sheet gives the way back: Ctrl-R (0x12) sent at 9600 baud
+while the splash screen is up, the first half second after power-up, returns
+it to 9600. The firmware does not do that for you.
+
+**Switching it off, and its settings**, in the Teensy 4.0 section of
+`config.h`:
+
+| Setting | Value | What it is |
+| --- | --- | --- |
+| `HAS_STATUS_LCD` | 1 | 0 leaves the display out of the build altogether, and pins 0 and 1 alone. With 1 and no display fitted, the text goes out of pin 1 to nobody |
+| `STATUS_LCD_TX_PIN` | 1 | a UART transmit pin other than the WS2812's: 1, 8, 17 or 20 |
+| `STATUS_LCD_BAUD` | 9600 | the SerLCD's baud rate as it leaves the factory |
+| `STATUS_LCD_STARTUP_MS` | 1000 | nothing is sent for this long after power-up, while the display shows its splash screen (500 ms) |
+| `STATUS_LCD_INTERVAL_MS` | 250 | how often the screen is put together and compared with what the display shows |
+| `STATUS_LCD_PAGE_MS` | 4000 | how long line 2 stays on the LEDs, then on the counts |
+| `STATUS_LCD_REPAINT_MS` | 10000 | how often the whole screen is sent again |
+
+The display cannot be read, so the firmware does not know whether one is
+there or what it shows. A display switched on after the controller, or one
+that lost a character, is put right by the next whole screen: within ten
+seconds.
+
+**What it costs the LEDs.** It is built to cost them nothing
+(`status_lcd.h` has the detail):
+
+- It never waits. Text is handed to the display's UART only when the UART's
+  buffer has room for all of it at that moment; otherwise it stays owed until
+  a later pass of the main loop. A write to a serial port waits only when the
+  buffer is full, and it is never given a full one.
+- It is written between frames, never while the stream driver is sending
+  one, and only what changed is sent: a few bytes when a count moves, 36 for
+  the whole screen.
+- Everything shown is a number the firmware keeps anyway (`fps`, `load`, the
+  frames-cut count of INFO_STATS). Nothing is counted or measured for the
+  display.
+- The display's UART interrupts at the Teensy core's ordinary priority (64).
+  The UART that sends the WS2812 data interrupts at the highest (0), so it
+  cuts in on the display's and is not held up by it.
+
+On the host, with a stand-in for the display's UART, the tests show that the
+LEDs and the host get the same from a build with the display and one
+without, byte for byte, and the same again when the display's UART takes
+nothing at all. They cannot show timing on the wire. To check that on the
+board: with the display running, the `fps` and `load` controls should read as
+they do from a build with `HAS_STATUS_LCD` 0, and no frame should be cut
+short (the display would say `cut`; INFO_STATS counts them as "buffer
+overflows").
+
+With the display the Teensy 4.0 image is about 4.6 KB of code larger (some
+2.7 KB the display's own, the rest the core's serial driver, which the build
+did not use before) and uses about 1.2 KB more RAM.
 
 ## Build and upload
 
@@ -489,6 +595,7 @@ DMA from a frame buffer, is new here.
 | Teensy 3.2 | The pattern engine as its compiler builds it, in a CPU emulator: frames equal the host build's | `pytest tests/test_firmware/test_stream_fx_arm.py` |
 | Teensy 4.0 | The same, plus instructions per pixel against the pixel time, plus the WS2812 driver against a model of the UART | `pytest tests/test_firmware` |
 | Teensy 4.0, `frame_buffer` | The whole sketch built for the host with a stand-in for the board, driven through the protocol: switching, pixel commands, errors, stored settings. The frame buffer against the wiring table | `pytest tests/test_firmware/test_stream_host.py tests/test_firmware/test_frame_buffer.py` |
+| Teensy 4.0, status display | The whole sketch built for the host, with and without the display. The display's UART is a buffer the size of the core's, emptied at 9600 baud; a model of the SerLCD reads what goes into it. What the two lines say, what is sent and when, that a write is never made without room, and that the LEDs and the host get the same either way | `pytest tests/test_firmware/test_status_lcd.py` |
 
 `pytest tests/test_firmware/test_special_variants.py` is about no board: it
 reads the sources of every sketch and fails if one that is not a special
@@ -499,4 +606,7 @@ CPU emulator (`pip install unicorn`); they are skipped without them. Only the
 328P test runs a whole firmware image. For the Teensy boards nothing replaces
 a run on the hardware. That goes for `frame_buffer` in particular: the tests
 show which driver is asked to send what, not that WS2812Serial, or the
-hand-over of the UART between the two drivers, works on the pin.
+hand-over of the UART between the two drivers, works on the pin. And for the
+status display: the tests show what the sketch hands to the display's UART,
+not that a SerLCD reads it, nor that the WS2812 line keeps its timing
+meanwhile.

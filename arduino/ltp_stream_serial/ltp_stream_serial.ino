@@ -11,6 +11,7 @@
  *   - Pins, limits, timing:       config.h
  *   - LED output and host link:   platform_avr.h, platform_teensy.h,
  *                                 ws2812_teensy3.h, ws2812_teensy4.h
+ *   - Status display (Teensy 4.0): status_lcd.h
  *
  * Pixel commands (PIXEL_*, SHOW) are read and dropped. GET_PIXELS works: the
  * pattern is a function of position and time, so any pixel of the current
@@ -810,11 +811,23 @@ static void updateHost(uint16_t elapsedMs) {
 }
 
 // ============================================================================
+// STATUS DISPLAY
+// ============================================================================
+
+#if HAS_STATUS_LCD
+// Here, after everything it shows has been declared.
+#include "status_lcd.h"
+#endif
+
+// ============================================================================
 // SETUP AND LOOP
 // ============================================================================
 
 void setup() {
     platformInit();
+#if HAS_STATUS_LCD
+    statusLcdInit();
+#endif
     protocol.setSkipOversize(true);
     loadConfig();
 
@@ -830,6 +843,9 @@ void loop() {
     fxcTick(elapsedMs);
     updateHost(elapsedMs);
     updateFrames(elapsedMs);
+#if HAS_STATUS_LCD
+    statusLcdUpdate(elapsedMs);  // after the frame, and it never waits
+#endif
 
 #ifdef HEARTBEAT_PIN
     heartbeatMs += elapsedMs;

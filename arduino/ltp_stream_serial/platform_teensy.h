@@ -98,6 +98,30 @@ static bool lpdShow(uint16_t count, uint16_t total, const uint8_t order[3]) {
 
 #define HOST Serial
 
+#if HAS_STATUS_LCD
+// The status display's UART (status_lcd.h): the one that transmits on
+// STATUS_LCD_TX_PIN, by the name the Teensy 4.0 core gives it. The core runs
+// it, with a transmit buffer and an interrupt of its own.
+#if !defined(__IMXRT1062__)
+#error "the status display is set up for the Teensy 4.0 only: HAS_STATUS_LCD must be 0 here"
+#endif
+#if STATUS_LCD_TX_PIN == 1
+#define STATUS_LCD_PORT Serial1
+#elif STATUS_LCD_TX_PIN == 8
+#define STATUS_LCD_PORT Serial2
+#elif STATUS_LCD_TX_PIN == 14
+#define STATUS_LCD_PORT Serial3
+#elif STATUS_LCD_TX_PIN == 17
+#define STATUS_LCD_PORT Serial4
+#elif STATUS_LCD_TX_PIN == 20
+#define STATUS_LCD_PORT Serial5
+#else
+#error "STATUS_LCD_TX_PIN must be a UART transmit pin of the Teensy 4.0: 1, 8, 14, 17 or 20"
+#endif
+static_assert(STATUS_LCD_TX_PIN != WS2812_PIN_NUMBER,
+              "the status display and the WS2812 data each need a UART: give them different pins");
+#endif
+
 static void platformInit() {
     clockInit();
 #if HAS_FRAME_BUFFER

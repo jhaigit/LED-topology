@@ -11,16 +11,51 @@
 //        colour-order indices, then `count` RGB triplets in wire order
 //   'U'  the WS2812 pin changed hands: 1 to the buffer driver, 0 to the stream
 //   'X'  the board restarted
-// ('H', bytes the sketch sent to the host, is written by the harness.)
+// ('H', bytes the sketch sent to the host, and 'L', bytes it sent to the
+// status display, are written by the harness.)
 
 #ifndef STREAM_HOST_PLATFORM_H
 #define STREAM_HOST_PLATFORM_H
 
 #include <cstdio>
 #include <cstdlib>
+#include <vector>
 
 static Stream hostStream;
 #define HOST hostStream
+
+#if HAS_STATUS_LCD
+// The status display's UART as the sketch sees it: the transmit buffer of the
+// Teensy core's Serial1, which the harness empties at the display's pace. On
+// the board a write to a full buffer waits for room. The sketch must never
+// make one, so here it ends the run.
+struct HostLcdPort {
+    // The core's buffer is 64 bytes (SERIAL1_TX_BUFFER_SIZE), and one of
+    // them is never used: availableForWrite() says 63 when it is empty.
+    static constexpr int CAPACITY = 63;
+    int queued = 0;                // in the buffer, not yet on the wire
+    std::vector<uint8_t> sent;     // written since the harness last took them
+
+    void begin(long) {}
+    int availableForWrite() { return CAPACITY - queued; }
+    size_t write(uint8_t b) {
+        if (queued >= CAPACITY) {
+            std::fputs("the sketch wrote to a full display UART: on the board it would have waited\n", stderr);
+            std::exit(4);
+        }
+        queued++;
+        sent.push_back(b);
+        return 1;
+    }
+};
+static HostLcdPort hostLcd;
+#define STATUS_LCD_PORT hostLcd
+#endif
+
+// Set by the harness: the `load` a stream frame reports, and how many of the
+// next stream frames go wrong, which the sketch counts as cut short.
+static uint8_t hostLoad;
+static int hostFramesToCut;
 
 static void recordByte(uint8_t b) { std::fputc(b, stdout); }
 static void recordWord(uint16_t w) {
@@ -51,6 +86,13 @@ static bool platformShow(uint8_t ledType, uint16_t count, uint16_t total, const 
         uint8_t rgb[3];
         fxNext(rgb);
         std::fwrite(rgb, 1, 3, stdout);
+    }
+#if HAS_LOAD_CONTROL
+    fxRuntime.load = hostLoad;
+#endif
+    if (hostFramesToCut > 0) {
+        hostFramesToCut--;
+        return false;
     }
     return true;
 }
