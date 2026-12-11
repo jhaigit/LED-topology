@@ -30,6 +30,7 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from libltp.config import settle_sections
 from ltp_serial_sink.sink import SerialSink, SerialSinkConfig
 from ltp_serial_sink.v2_renderer import V2Renderer, V2RendererConfig
 
@@ -532,6 +533,11 @@ def load_fleet_config(data: dict[str, Any]) -> FleetConfig:
     scan/devices at the top level."""
     if "fleet" in data and isinstance(data["fleet"], dict):
         data = data["fleet"]
+    # A section left empty (`devices:` with only comments under it) is
+    # empty, not None; one of the wrong kind is refused by name. On a copy:
+    # the caller's document is not changed.
+    data = dict(data)
+    settle_sections(data, mappings=("scan", "enroll"), lists=("devices",), inside="fleet.")
     return FleetConfig(
         scan=FleetScanConfig(**data.get("scan", {})),
         devices=[DeviceOverride(**d) for d in data.get("devices", [])],

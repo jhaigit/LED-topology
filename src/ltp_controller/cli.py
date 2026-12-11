@@ -10,8 +10,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
-import yaml
-
+from libltp.config import ConfigError, load_yaml_config
 from ltp_controller.controller import Controller
 from ltp_controller.input_manager import InputEventManager
 from ltp_controller.router import RouteMode, RouteTransform, RoutingEngine
@@ -42,10 +41,31 @@ def setup_logging(level: str = "info", log_file: str | None = None) -> None:
     )
 
 
+# The sections of controller.yaml that main() reads, by what each holds.
+# `location` is not here: settings.read_location checks it.
+CONFIG_MAPPINGS = ("device", "web", "discovery", "logging")
+CONFIG_LISTS = (
+    "routes",
+    "rules",
+    "sequences",
+    "sink_groups",
+    "virtual_sources",
+    "scalar_sources",
+)
+WEB_MAPPINGS = ("auth", "tls")  # inside `web`
+
+
 def load_config(path: str) -> dict[str, Any]:
-    """Load configuration from YAML file."""
-    with open(path) as f:
-        return yaml.safe_load(f) or {}
+    """Load the configuration from a YAML file, with every section main()
+    reads in the form it reads it in: a section left empty (the example
+    file has `routes:` followed only by comments) is an empty mapping or
+    list, not None.
+
+    Raises ConfigError if the file is not YAML, is not a mapping of
+    sections, or has a section of the wrong kind; OSError if it cannot be
+    read. An empty file is an empty configuration. See libltp.config.
+    """
+    return load_yaml_config(path, CONFIG_MAPPINGS, CONFIG_LISTS, nested={"web": WEB_MAPPINGS})
 
 
 def resolve_web_security(
@@ -371,7 +391,13 @@ def main() -> int:
     if args.config:
         config_path = Path(args.config)
         if config_path.exists():
-            config = load_config(str(config_path))
+            try:
+                config = load_config(str(config_path))
+            except (OSError, ConfigError) as e:
+                # Said in one line and refused, like a file that is not
+                # there: a traceback tells the owner nothing they can act on.
+                print(f"Error: {e}", file=sys.stderr)
+                return 1
             logger.info(f"Loaded config from {config_path}")
         else:
             print(f"Error: Config file not found: {config_path}", file=sys.stderr)

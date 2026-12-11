@@ -9,9 +9,8 @@ import sys
 import time
 from pathlib import Path
 
-import yaml
-
 from libltp import ColorFormat, DeviceType
+from libltp.config import load_yaml_config
 from ltp_serial_sink.sink import SerialSink, SerialSinkConfig
 from ltp_serial_sink.v2_renderer import V2Renderer, V2RendererConfig
 
@@ -136,10 +135,14 @@ def parse_args() -> argparse.Namespace:
     return parser.parse_args()
 
 
+# The sections of the serial sink's config file that load_config reads (see
+# libltp.config: one left empty is empty, not None).
+CONFIG_MAPPINGS = ("device", "display", "auth", "serial")
+
+
 def load_config(path: Path) -> SerialSinkConfig:
     """Load configuration from YAML file."""
-    with open(path) as f:
-        data = yaml.safe_load(f)
+    data = load_yaml_config(path, CONFIG_MAPPINGS)
 
     config_dict = {}
 
@@ -536,13 +539,22 @@ def main() -> int:
         if not args.config.exists():
             print(f"Error: Config file not found: {args.config}", file=sys.stderr)
             return 1
-        with open(args.config) as f:
-            raw_config = yaml.safe_load(f) or {}
+        try:
+            raw_config = load_yaml_config(args.config)
+        except Exception as e:
+            print(f"Error: {args.config}: {e}", file=sys.stderr)
+            return 1
 
     if args.fleet or "fleet" in raw_config or "devices" in raw_config:
         from ltp_serial_sink.fleet import load_fleet_config
 
-        fleet_config = load_fleet_config(raw_config)
+        try:
+            fleet_config = load_fleet_config(raw_config)
+        except Exception as e:
+            # As for a single sink below: the file is the user's, and what
+            # is wrong with it is said in one line, not as a traceback.
+            print(f"Error: {args.config}: {e}", file=sys.stderr)
+            return 1
         scan = fleet_config.scan
         print("Starting LTP Serial Sink fleet")
         print(f"  Scanning: {', '.join(scan.include)}")
@@ -562,7 +574,11 @@ def main() -> int:
 
     # Load configuration
     if args.config:
-        config = load_config(args.config)
+        try:
+            config = load_config(args.config)
+        except Exception as e:
+            print(f"Error: {args.config}: {e}", file=sys.stderr)
+            return 1
         # Apply command-line overrides on top of the file.
         overrides = {}
         if args.debug:

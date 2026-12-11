@@ -681,9 +681,10 @@ have this limit.
 
 ### 11.4 Checked, and how
 
-- The controller's test suite: 629 passed (270 before the work began).
-  All tests outside `tests/test_media_source` and `tests/test_firmware`:
-  1000 passed. Those two folders were not run: the first does not import
+- The controller's test suite: 695 passed (270 before the work began; 629
+  before the start-up tests of §11.7). All tests outside
+  `tests/test_media_source` and `tests/test_firmware`: 1143 passed. Those
+  two folders were not run: the first does not import
   in the scratch environment (a dependency of `ltp_media_source` is
   missing there), the second needs the firmware toolchains.
 - `sun.py` against 26 sunrise and sunset times published by the US Naval
@@ -729,3 +730,50 @@ have this limit.
 - **`stale_s` on sinks** as in §11.3.
 - **A rule on a moment the controller was down for** is not made up (§10);
   a `time_window` rule is the form that is right after a restart.
+
+### 11.7 Start-up and the config file
+
+Found while trying the start-up wiring: the example config stopped the
+controller at start with a `TypeError`. It has `routes:` with only comments
+under it, which YAML reads as nothing (None) and not as an empty list, and
+the routes loop ran over it unguarded. Owner, 2026-12-10: "We do not want
+crashes." Changed the same day. The sink, the source and the serial sink
+(single device and fleet) read their files the same way and stopped the
+same way on an empty section or an empty file, so they were changed with
+it; their example files have no empty section and started as shipped.
+
+The reading is done once, in `libltp/config.py`, and used by all four
+programs:
+
+- **A section left empty counts as "none"**, for every section a program
+  reads, however the emptiness is written: nothing, `[]`, `{}` or `""`. An
+  empty file is an empty configuration. In the controller: `device`, `web`
+  with `auth` and `tls` inside it, `discovery`, `logging`, `routes`,
+  `rules`, `sequences`, `sink_groups`, `virtual_sources`,
+  `scalar_sources`.
+- **A file that is wrong is refused in one line** that names the file or
+  the key and says what is wrong, with exit code 1 and no traceback: a
+  file that is not YAML or cannot be opened, one that is not made of
+  sections, a section that holds the wrong kind of thing (`routes: yes`,
+  `web:` holding a list). Such a section is refused and not skipped,
+  because the controller would otherwise run without it and the next
+  "Save Config" would write the running state over what was meant. The
+  sink, source and serial sink also refuse in one line a value they cannot
+  take (`pixels: many`), which used to be a traceback as well.
+- **In the controller, one entry that cannot be read is logged and left
+  out**, and the rest load. Five of its six lists did this already;
+  virtual sources stopped the start instead (`virtual_sources/base.py`),
+  and now do the same as the others.
+
+Checked by `tests/test_libltp/test_config.py` (the reading),
+`tests/test_controller/test_cli_config.py` (the controller's `main()` run
+up to the point where it would start networking: the example config and
+each empty section start, each kind of wrong file is refused in one line)
+and `tests/test_config_files.py` (the other three programs: each empty
+section loads as if it were not there, each kind of wrong file is refused
+by `main()` in one line). The controller check run with the loader as it
+was fails with the original `TypeError`. The sink and source example files
+load to the same settings as before the change.
+
+Not checked: none of the four programs was started for real with these
+changes; the mains were run only as far as reading the file.

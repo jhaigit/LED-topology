@@ -456,24 +456,30 @@ class VirtualSourceManager:
         from ltp_controller.virtual_sources import VIRTUAL_SOURCE_TYPES
 
         for item in config:
-            source_type = item.get("type")
-            if not source_type:
-                continue
+            # One entry that cannot be read is logged and left out, as the
+            # other sections of the config do it: it must not stop the
+            # controller from starting with the rest.
+            try:
+                source_type = item.get("type")
+                if not source_type:
+                    continue
 
-            source_class = VIRTUAL_SOURCE_TYPES.get(source_type)
-            if not source_class:
-                logger.warning(f"Unknown virtual source type in config: {source_type}")
-                continue
+                source_class = VIRTUAL_SOURCE_TYPES.get(source_type)
+                if not source_class:
+                    logger.warning(f"Unknown virtual source type in config: {source_type}")
+                    continue
 
-            source_config = VirtualSourceConfig(
-                id=item.get("id", f"vs-{uuid4().hex[:8]}"),
-                name=item.get("name", ""),
-                source_type=source_type,
-                output_dimensions=item.get("output_dimensions", [60]),
-                frame_rate=item.get("frame_rate", 30.0),
-                adaptive_dimensions=item.get("adaptive_dimensions", False),
-                enabled=item.get("enabled", True),
-                control_values=item.get("control_values", {}),
-            )
-            source = source_class(source_config)
-            self.add(source)
+                source_config = VirtualSourceConfig(
+                    id=item.get("id", f"vs-{uuid4().hex[:8]}"),
+                    name=item.get("name", ""),
+                    source_type=source_type,
+                    output_dimensions=item.get("output_dimensions", [60]),
+                    frame_rate=item.get("frame_rate", 30.0),
+                    adaptive_dimensions=item.get("adaptive_dimensions", False),
+                    enabled=item.get("enabled", True),
+                    control_values=item.get("control_values", {}),
+                )
+                source = source_class(source_config)
+                self.add(source)
+            except Exception as e:
+                logger.error(f"Failed to load virtual source: {e}")

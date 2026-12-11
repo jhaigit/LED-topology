@@ -6,11 +6,16 @@ import logging
 import sys
 from pathlib import Path
 
-import yaml
-
 from ltp_source.source import Source, SourceConfig
 from ltp_source.patterns import PatternRegistry
 from libltp import ColorFormat, SourceMode
+from libltp.config import ConfigError, load_yaml_config
+
+# The sections of the source's config file that load_config reads, by what
+# each holds (see libltp.config: one left empty is empty, not None).
+# `pattern` is not here: it may be a name or a mapping.
+CONFIG_MAPPINGS = ("device", "output", "network")
+CONFIG_LISTS = ("outputs",)
 
 
 def parse_args() -> argparse.Namespace:
@@ -108,8 +113,7 @@ def parse_args() -> argparse.Namespace:
 
 def load_config(path: Path) -> SourceConfig:
     """Load configuration from YAML file."""
-    with open(path) as f:
-        data = yaml.safe_load(f)
+    data = load_yaml_config(path, CONFIG_MAPPINGS, CONFIG_LISTS)
 
     config_dict = {}
 
@@ -123,7 +127,10 @@ def load_config(path: Path) -> SourceConfig:
             config_dict["description"] = device["description"]
 
     if "output" in data or "outputs" in data:
-        output = data.get("output") or data.get("outputs", [{}])[0]
+        # `output`, or the first of `outputs`; either may be there and empty.
+        output = data.get("output") or (data.get("outputs") or [{}])[0]
+        if not isinstance(output, dict):
+            raise ConfigError(f"'outputs' must be a list of mappings, not of {output!r}")
         if "dimensions" in output:
             config_dict["dimensions"] = output["dimensions"]
         if "color_format" in output:
@@ -232,7 +239,14 @@ def main() -> int:
         if not args.config.exists():
             print(f"Error: Config file not found: {args.config}", file=sys.stderr)
             return 1
-        config = load_config(args.config)
+        try:
+            config = load_config(args.config)
+        except Exception as e:
+            # The file is the user's: whatever is wrong with it (not YAML,
+            # a section of the wrong kind, a value the source cannot take)
+            # is said in one line and refused, not shown as a traceback.
+            print(f"Error: {args.config}: {e}", file=sys.stderr)
+            return 1
     else:
         config = config_from_args(args)
 

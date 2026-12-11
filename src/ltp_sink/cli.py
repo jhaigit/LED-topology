@@ -6,10 +6,14 @@ import logging
 import sys
 from pathlib import Path
 
-import yaml
-
 from ltp_sink.sink import Sink, SinkConfig
 from libltp import ColorFormat, DeviceType
+from libltp.config import load_yaml_config
+
+# The sections of the sink's config file that load_config reads, by what
+# each holds (see libltp.config: one left empty is empty, not None).
+CONFIG_MAPPINGS = ("device", "display", "network", "renderer")
+CONFIG_LISTS = ("inputs",)
 
 
 def parse_args() -> argparse.Namespace:
@@ -128,8 +132,7 @@ def parse_args() -> argparse.Namespace:
 
 def load_config(path: Path) -> SinkConfig:
     """Load configuration from YAML file."""
-    with open(path) as f:
-        data = yaml.safe_load(f)
+    data = load_yaml_config(path, CONFIG_MAPPINGS, CONFIG_LISTS)
 
     # Map nested config to flat
     config_dict = {}
@@ -288,7 +291,14 @@ def main() -> int:
         if not args.config.exists():
             print(f"Error: Config file not found: {args.config}", file=sys.stderr)
             return 1
-        config = load_config(args.config)
+        try:
+            config = load_config(args.config)
+        except Exception as e:
+            # The file is the user's: whatever is wrong with it (not YAML,
+            # a section of the wrong kind, a value the sink cannot take) is
+            # said in one line and refused, not shown as a traceback.
+            print(f"Error: {args.config}: {e}", file=sys.stderr)
+            return 1
     else:
         config = config_from_args(args)
 
