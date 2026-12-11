@@ -7,10 +7,64 @@
 {% macro name_of(id) %}{% if id in names %}<strong>{{ names[id] }}</strong>{% else %}<strong class="id-value">{{ id }}</strong>{% endif %}{% endmacro %}
 {% macro show_value(v) %}{% if v is sameas true %}true{% elif v is sameas false %}false{% elif v is none %}(nothing){% else %}{{ v }}{% endif %}{% endmacro %}
 {% macro show_color(v) %}{% set c = v.color if v is mapping else v %}{% if c is string %}<span class="color-swatch" style="background:{{ c }}"></span> <code>{{ c | upper }}</code>{% elif c is iterable and c | length >= 3 %}{% set hex = '#%02X%02X%02X' | format(c[0] | int, c[1] | int, c[2] | int) %}<span class="color-swatch" style="background:{{ hex }}"></span> <code>{{ hex }}</code>{% else %}<code>white (no colour set)</code>{% endif %}{% endmacro %}
+{# Times: a window bound or a sun moment with its offset, the days it is limited to. #}
+{% macro offset_words(offset) %}{% if offset %} ({{ '%+g' | format(offset) }} min){% endif %}{% endmacro %}
+{% macro bound_words(bound, offset) %}<strong>{{ bound }}</strong>{{ offset_words(offset) }}{% endmacro %}
+{% macro days_words(days) %}{% if days %} on <strong>{{ days | join(', ') }}</strong>{% endif %}{% endmacro %}
+{% macro window_words(w) %}{{ bound_words(w.start, w.start_offset_min) }} to {{ bound_words(w.end, w.end_offset_min) }}{{ days_words(w.days) }}{% endmacro %}
+{# A schedule moment. A cron that is not a plain "minute hour * * *" is shown as written. #}
+{% macro moment_words(t) %}{% set cp = t.cron.split() %}{% if t.at %}At {{ bound_words(t.at, t.offset_min) }}{% if not t.days %} daily{% endif %}{% elif cp | length == 5 and cp[0].isdigit() and cp[1].isdigit() and cp[2:] == ['*', '*', '*'] %}At <strong>{{ '%02d' | format(cp[1] | int) }}:{{ '%02d' | format(cp[0] | int) }}</strong>{% if not t.days %} daily{% endif %}{% else %}On cron <code>{{ t.cron or '(none)' }}</code>{% endif %}{{ days_words(t.days) }}{% if t.jitter_minutes %} (up to {{ '%g' | format(t.jitter_minutes) }} min later){% endif %}{% endmacro %}
+{% macro action_words(action) %}{% if action.type == 'set_control' %}Set <strong>{{ action.control_id }}</strong> to <strong>{{ show_value(action.value) }}</strong> on {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'enable_route' %}Enable route {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'disable_route' %}Disable route {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'enable_source' %}Enable source {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'disable_source' %}Disable source {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'set_pixel' %}Set pixel <strong>{{ action.value.index if action.value is mapping else '?' }}</strong> of {{ name_of(action.target_id) }} to {{ show_color(action.value) }}{% endif %}{% if action.type == 'fill_solid' %}Fill {{ name_of(action.target_id) }} with {{ show_color(action.value) }}{% endif %}{% if action.type == 'clear' %}Clear {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'start_sequence' %}Start sequence {{ name_of(action.target_id) }}{% endif %}{% if action.type == 'stop_sequence' %}Stop sequence {{ name_of(action.target_id) }}{% endif %}{% endmacro %}
+{# The form's fields for one time window; p prefixes the ids ("during", "window"). #}
+{% macro bound_fields(p, side, label, time) %}
+<div class="form-group">
+    <label for="{{ p }}{{ side }}Kind">{{ label }}</label>
+    <div class="bound-inputs">
+        <select id="{{ p }}{{ side }}Kind" onchange="updateTriggerFields()">
+            <option value="time">a time</option>
+            <option value="sunrise">sunrise</option>
+            <option value="sunset">sunset</option>
+        </select>
+        <input type="time" id="{{ p }}{{ side }}Time" value="{{ time }}">
+        <input type="number" id="{{ p }}{{ side }}Offset" step="1" value="0" style="display:none;"
+               title="Minutes after it; negative for before">
+        <span id="{{ p }}{{ side }}Unit" class="bound-unit" style="display:none;">min after</span>
+    </div>
+</div>
+{% endmacro %}
+{% macro day_boxes(css_class) %}
+<div class="day-checkboxes">
+    {% for key, label in [('mon', 'Mon'), ('tue', 'Tue'), ('wed', 'Wed'), ('thu', 'Thu'), ('fri', 'Fri'), ('sat', 'Sat'), ('sun', 'Sun')] %}
+    <label><input type="checkbox" class="{{ css_class }}" value="{{ key }}" checked> {{ label }}</label>
+    {% endfor %}
+</div>
+{% endmacro %}
+{% macro window_fields(p) %}
+<div class="form-row">
+    {{ bound_fields(p, 'From', 'From', '22:00') }}
+    {{ bound_fields(p, 'To', 'To', '06:00') }}
+</div>
+<div class="form-group">
+    <label>On the days it starts</label>
+    {{ day_boxes(p ~ '-day') }}
+</div>
+{% endmacro %}
+{% set is_admin = not auth_enabled or (principal and principal.role == 'admin') %}
 <div class="page-header">
     <div>
         <h1>Rules</h1>
         <p class="subtitle">Automation rules</p>
+        <p class="sun-line">
+            {% if sun_today is none %}
+            Location not set: rules that use sunrise or sunset wait for one.{% if is_admin %} <a href="/settings">Set it in Settings</a>.{% endif %}
+            {% elif sun_today.polar == 'day' %}
+            The sun does not set today.
+            {% elif sun_today.polar == 'night' %}
+            The sun does not rise today.
+            {% else %}
+            Today: sunrise <strong>{{ sun_today.sunrise }}</strong>, sunset <strong>{{ sun_today.sunset }}</strong>.
+            {% endif %}
+        </p>
     </div>
     <button class="btn btn-primary" onclick="showCreateModal()">Create Rule</button>
 </div>
@@ -34,12 +88,15 @@
         </div>
 
         <div class="rule-body">
+            {% set t = rule.trigger %}
+            {% set ttype = t.type.value %}
             <div class="rule-trigger">
-                <span class="label">When:</span>
+                <span class="label">{% if ttype in ('input_state', 'time_window') %}While:{% else %}When:{% endif %}</span>
                 <span class="trigger-desc">
-                    {% if rule.trigger.type.value == 'schedule' %}
-                    {% set cp = rule.trigger.cron.split() %}
-                    At <strong>{{ '%02d' | format(cp[1]|int) }}:{{ '%02d' | format(cp[0]|int) }}</strong>{% if rule.trigger.days %} on <strong>{{ rule.trigger.days | join(', ') }}</strong>{% else %} daily{% endif %}{% if rule.trigger.jitter_minutes %} (&plusmn;{{ rule.trigger.jitter_minutes }}m jitter){% endif %}
+                    {% if ttype == 'schedule' %}
+                    {{ moment_words(t) }}
+                    {% elif ttype == 'time_window' %}
+                    {% if t.window %}The time is from {{ window_words(t.window) }}{% else %}(no time window set){% endif %}
                     {% else %}
                     {% set iname = (input_names.get(rule.trigger.sink_id) or {}).get(rule.trigger.input_id) %}
                     {% if iname %}<strong>{{ iname }}</strong> (input {{ rule.trigger.input_id }}){% else %}Input <strong>{{ rule.trigger.input_id }}</strong>{% endif %}
@@ -48,29 +105,39 @@
                     {% if rule.trigger.comparison == 'changed_from' %}changes from{% endif %}
                     {% if rule.trigger.comparison == 'eq' %}equals{% endif %}
                     {% if rule.trigger.comparison == 'ne' %}does not equal{% endif %}
-                    <strong>{{ show_value(rule.trigger.value) }}</strong>
+                    {% if rule.trigger.comparison == 'gt' %}is above{% endif %}
+                    {% if rule.trigger.comparison == 'ge' %}is at least{% endif %}
+                    {% if rule.trigger.comparison == 'lt' %}is below{% endif %}
+                    {% if rule.trigger.comparison == 'le' %}is at most{% endif %}
+                    <strong>{{ show_value(rule.trigger.value) }}</strong>{% if t.release is not none %}, until it is {{ 'below' if t.comparison in ('gt', 'ge') else 'above' }} <strong>{{ t.release }}</strong>{% endif %}
+                    {% set timing = [] %}
+                    {% if t.for_s %}{% set _ = timing.append('after ' ~ ('%g' | format(t.for_s)) ~ ' s') %}{% endif %}
+                    {% if t.hold_s %}{% set _ = timing.append('stays on ' ~ ('%g' | format(t.hold_s)) ~ ' s') %}{% endif %}
+                    {% if t.stale_s is not none %}{% set _ = timing.append('off if unreachable for ' ~ ('%g' | format(t.stale_s)) ~ ' s') %}{% endif %}
+                    {% if t.cooldown_s %}{% set _ = timing.append('at most every ' ~ ('%g' | format(t.cooldown_s)) ~ ' s') %}{% endif %}
+                    {% if timing %}({{ timing | join('; ') }}){% endif %}{% if rule.during %}, during {{ window_words(rule.during) }}{% endif %}
                     {% endif %}
                 </span>
+                <span class="rule-state" data-rule-id="{{ rule.id }}"></span>
             </div>
             <div class="rule-actions-list">
                 <span class="label">Then:</span>
                 <ul>
                     {% for action in rule.actions %}
-                    <li>
-                        {% if action.type == 'set_control' %}Set <strong>{{ action.control_id }}</strong> to <strong>{{ show_value(action.value) }}</strong> on {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'enable_route' %}Enable route {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'disable_route' %}Disable route {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'enable_source' %}Enable source {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'disable_source' %}Disable source {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'set_pixel' %}Set pixel <strong>{{ action.value.index if action.value is mapping else '?' }}</strong> of {{ name_of(action.target_id) }} to {{ show_color(action.value) }}{% endif %}
-                        {% if action.type == 'fill_solid' %}Fill {{ name_of(action.target_id) }} with {{ show_color(action.value) }}{% endif %}
-                        {% if action.type == 'clear' %}Clear {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'start_sequence' %}Start sequence {{ name_of(action.target_id) }}{% endif %}
-                        {% if action.type == 'stop_sequence' %}Stop sequence {{ name_of(action.target_id) }}{% endif %}
-                    </li>
+                    <li>{{ action_words(action) }}</li>
                     {% endfor %}
                 </ul>
             </div>
+            {% if rule.exit_actions %}
+            <div class="rule-actions-list">
+                <span class="label">Afterwards:</span>
+                <ul>
+                    {% for action in rule.exit_actions %}
+                    <li>{{ action_words(action) }}</li>
+                    {% endfor %}
+                </ul>
+            </div>
+            {% endif %}
         </div>
 
         <div class="rule-footer">
@@ -115,9 +182,10 @@
                         <div class="form-group">
                             <label for="triggerType">Trigger Type</label>
                             <select id="triggerType" onchange="updateTriggerFields()">
-                                <option value="input_change">Input Change (edge)</option>
-                                <option value="input_state">Input State (level)</option>
-                                <option value="schedule">Schedule (time)</option>
+                                <option value="input_change">Input Change (fires on a change)</option>
+                                <option value="input_state">Input State (on while it holds)</option>
+                                <option value="schedule">Schedule (a moment)</option>
+                                <option value="time_window">Time Window (on between two times)</option>
                             </select>
                         </div>
                     </div>
@@ -126,11 +194,15 @@
                         <div class="form-row">
                             <div class="form-group">
                                 <label for="triggerComparison">Comparison</label>
-                                <select id="triggerComparison">
+                                <select id="triggerComparison" onchange="updateTriggerFields()">
                                     <option value="changed_to">Changed To</option>
                                     <option value="changed_from">Changed From</option>
                                     <option value="eq">Equals</option>
                                     <option value="ne">Not Equals</option>
+                                    <option value="gt">Above</option>
+                                    <option value="ge">At Least</option>
+                                    <option value="lt">Below</option>
+                                    <option value="le">At Most</option>
                                 </select>
                             </div>
                         </div>
@@ -166,30 +238,81 @@
                                 <input type="text" id="triggerValue" value="true" placeholder="true/false, number or text">
                             </div>
                         </div>
+                        <div id="levelFields" class="form-row" style="display:none;">
+                            <div class="form-group">
+                                <label for="triggerForS">Must hold for (s)</label>
+                                <input type="number" id="triggerForS" min="0" step="any" value="0">
+                            </div>
+                            <div class="form-group">
+                                <label for="triggerHoldS">Stay on after (s)</label>
+                                <input type="number" id="triggerHoldS" min="0" step="any" value="0">
+                            </div>
+                            <div class="form-group" id="releaseGroup" style="display:none;">
+                                <label for="triggerRelease">Release at</label>
+                                <input type="number" id="triggerRelease" step="any" placeholder="none"
+                                       title="Once on, stays on until the value passes this on its way back">
+                            </div>
+                            <div class="form-group">
+                                <label for="triggerStaleS">Off if unreachable for (s)</label>
+                                <input type="number" id="triggerStaleS" min="0" step="any" placeholder="never"
+                                       title="Leave empty to keep the last value while the device cannot be reached">
+                            </div>
+                        </div>
+                        <div id="edgeFields" class="form-row">
+                            <div class="form-group">
+                                <label for="triggerCooldownS">Cooldown (s)</label>
+                                <input type="number" id="triggerCooldownS" min="0" step="any" value="0"
+                                       title="After firing, further matches are ignored for this long">
+                            </div>
+                        </div>
+                        <div class="form-group">
+                            <label>
+                                <input type="checkbox" id="duringEnabled" onchange="updateTriggerFields()">
+                                Only during a time window
+                            </label>
+                        </div>
+                        <div id="duringFields" style="display:none;">
+                            {{ window_fields('during') }}
+                        </div>
+                    </div>
+
+                    <div id="windowTriggerFields" style="display:none;">
+                        {{ window_fields('window') }}
                     </div>
 
                     <div id="scheduleTriggerFields" style="display:none;">
                         <div class="form-row">
                             <div class="form-group">
+                                <label for="scheduleKind">When</label>
+                                <select id="scheduleKind" onchange="updateTriggerFields()">
+                                    <option value="time">At a time</option>
+                                    <option value="sunrise">At sunrise</option>
+                                    <option value="sunset">At sunset</option>
+                                    <option value="cron">Cron expression</option>
+                                </select>
+                            </div>
+                            <div class="form-group" id="scheduleTimeGroup">
                                 <label for="scheduleTime">Time</label>
                                 <input type="time" id="scheduleTime" value="18:00">
                             </div>
+                            <div class="form-group" id="scheduleOffsetGroup" style="display:none;">
+                                <label for="scheduleOffset">Minutes after (negative: before)</label>
+                                <input type="number" id="scheduleOffset" step="1" value="0">
+                            </div>
+                            <div class="form-group" id="scheduleCronGroup" style="display:none;">
+                                <label for="scheduleCron">Cron: minute hour day month weekday</label>
+                                <input type="text" id="scheduleCron" placeholder="*/10 * * * *"
+                                       title="Weekday: mon to sun. As a number, 0 is Monday here (standard cron has 0 = Sunday)">
+                            </div>
                             <div class="form-group">
-                                <label for="scheduleJitter">Jitter (minutes)</label>
-                                <input type="number" id="scheduleJitter" min="0" step="1" value="0" placeholder="0">
+                                <label for="scheduleJitter">Up to this many minutes later</label>
+                                <input type="number" id="scheduleJitter" min="0" step="1" value="0" placeholder="0"
+                                       title="A random delay, different each time">
                             </div>
                         </div>
                         <div class="form-group">
                             <label>Days</label>
-                            <div class="day-checkboxes">
-                                <label><input type="checkbox" class="schedule-day" value="mon" checked> Mon</label>
-                                <label><input type="checkbox" class="schedule-day" value="tue" checked> Tue</label>
-                                <label><input type="checkbox" class="schedule-day" value="wed" checked> Wed</label>
-                                <label><input type="checkbox" class="schedule-day" value="thu" checked> Thu</label>
-                                <label><input type="checkbox" class="schedule-day" value="fri" checked> Fri</label>
-                                <label><input type="checkbox" class="schedule-day" value="sat" checked> Sat</label>
-                                <label><input type="checkbox" class="schedule-day" value="sun" checked> Sun</label>
-                            </div>
+                            {{ day_boxes('schedule-day') }}
                         </div>
                     </div>
                 </fieldset>
@@ -200,6 +323,14 @@
                         <!-- Actions will be added here -->
                     </div>
                     <button type="button" class="btn btn-sm" onclick="addAction()">+ Add Action</button>
+                </fieldset>
+
+                <fieldset class="form-section" id="exitActionsSection" style="display:none;">
+                    <legend>When it ends</legend>
+                    <div id="exitActionsList">
+                        <!-- Actions run when the rule turns off -->
+                    </div>
+                    <button type="button" class="btn btn-sm" onclick="addAction(null, 'exitActionsList')">+ Add Action</button>
                 </fieldset>
 
                 <div class="form-group">
@@ -304,7 +435,7 @@
 }
 .rule-trigger .label, .rule-actions-list .label {
     display: inline-block;
-    width: 50px;
+    width: 5.5rem;
     color: var(--text-muted, #9ca3af);
     font-size: 0.85rem;
 }
@@ -324,6 +455,34 @@
 .rule-actions-list li:not(:last-child)::after {
     content: ', ';
 }
+
+/* The styles from here to .rule-footer use the site's own colour variables
+   (style.css), which are defined for the dark and for the light theme. */
+.sun-line {
+    margin: 0.25rem 0 0 0;
+    font-size: 0.85rem;
+    color: var(--text-secondary);
+}
+.rule-state {
+    margin-left: 0.75rem;
+    padding: 0.1rem 0.5rem;
+    border-radius: 10px;
+    font-size: 0.8rem;
+    white-space: nowrap;
+    background: var(--bg-card);
+    color: var(--text-primary);
+}
+.rule-state:empty { display: none; }
+.rule-state.is-on { background: var(--success); color: #fff; }
+.rule-state.is-problem { background: var(--error); color: #fff; white-space: normal; }
+.bound-inputs {
+    display: flex;
+    gap: 0.4rem;
+    align-items: center;
+}
+.bound-inputs select { width: auto; flex: 1; }
+.bound-inputs input { width: auto; flex: 1; min-width: 5rem; }
+.bound-unit { font-size: 0.8rem; color: var(--text-secondary); white-space: nowrap; }
 
 .rule-footer {
     padding-top: 0.5rem;
@@ -477,11 +636,123 @@ const sequences = {{ sequences | tojson | safe }};
 let editingRuleId = null;
 let actionCounter = 0;
 
+const ORDERING = ['gt', 'ge', 'lt', 'le'];
+const LEVEL_TYPES = ['input_state', 'time_window'];
+const WINDOW_PREFIXES = ['during', 'window'];
+
+function show(id, visible) {
+    document.getElementById(id).style.display = visible ? '' : 'none';
+}
+
+// Show the fields that belong to the chosen trigger type, comparison,
+// schedule kind and window bounds, and hide the rest.
 function updateTriggerFields() {
     const type = document.getElementById('triggerType').value;
-    const isSchedule = (type === 'schedule');
-    document.getElementById('inputTriggerFields').style.display = isSchedule ? 'none' : '';
-    document.getElementById('scheduleTriggerFields').style.display = isSchedule ? '' : 'none';
+    const isInput = (type === 'input_change' || type === 'input_state');
+    show('inputTriggerFields', isInput);
+    show('scheduleTriggerFields', type === 'schedule');
+    show('windowTriggerFields', type === 'time_window');
+    show('levelFields', type === 'input_state');
+    show('edgeFields', type === 'input_change');
+    show('exitActionsSection', LEVEL_TYPES.includes(type));
+    show('releaseGroup', ORDERING.includes(document.getElementById('triggerComparison').value));
+    show('duringFields', document.getElementById('duringEnabled').checked);
+
+    const kind = document.getElementById('scheduleKind').value;
+    show('scheduleTimeGroup', kind === 'time');
+    show('scheduleOffsetGroup', kind === 'sunrise' || kind === 'sunset');
+    show('scheduleCronGroup', kind === 'cron');
+
+    for (const p of WINDOW_PREFIXES) {
+        for (const side of ['From', 'To']) {
+            const isTime = document.getElementById(p + side + 'Kind').value === 'time';
+            show(p + side + 'Time', isTime);
+            show(p + side + 'Offset', !isTime);
+            show(p + side + 'Unit', !isTime);
+        }
+    }
+}
+
+// A number field's value, or `empty` when it is blank or not a number.
+function numberIn(id, empty = 0) {
+    const value = parseFloat(document.getElementById(id).value);
+    return isNaN(value) ? empty : value;
+}
+
+function checkedDays(cssClass) {
+    const days = [];
+    document.querySelectorAll('.' + cssClass + ':checked').forEach(cb => days.push(cb.value));
+    return days;
+}
+
+function setDays(cssClass, days) {
+    document.querySelectorAll('.' + cssClass).forEach(cb => {
+        cb.checked = !days || days.length === 0 || days.includes(cb.value);
+    });
+}
+
+// The time window in the form's fields with this prefix, as the API takes it.
+function readWindow(p) {
+    const w = {};
+    for (const [side, key] of [['From', 'from'], ['To', 'to']]) {
+        const kind = document.getElementById(p + side + 'Kind').value;
+        if (kind === 'time') {
+            w[key] = document.getElementById(p + side + 'Time').value;
+        } else {
+            w[key] = kind;
+            const offset = numberIn(p + side + 'Offset');
+            if (offset) w[key + '_offset_min'] = offset;
+        }
+    }
+    const days = checkedDays(p + '-day');
+    if (days.length > 0 && days.length < 7) w.days = days;
+    return w;
+}
+
+function fillWindow(p, w) {
+    w = w || { from: '22:00', to: '06:00' };
+    for (const [side, key] of [['From', 'from'], ['To', 'to']]) {
+        const bound = w[key];
+        const isSun = (bound === 'sunrise' || bound === 'sunset');
+        document.getElementById(p + side + 'Kind').value = isSun ? bound : 'time';
+        if (!isSun) document.getElementById(p + side + 'Time').value = bound;
+        document.getElementById(p + side + 'Offset').value = w[key + '_offset_min'] || 0;
+    }
+    setDays(p + '-day', w.days);
+}
+
+// "M:SS" for a number of seconds.
+function clock(seconds) {
+    const s = Math.max(0, Math.round(seconds));
+    return Math.floor(s / 60) + ':' + String(s % 60).padStart(2, '0');
+}
+
+// How a rule stands now, in a few words, from the API's `status`.
+function stateWords(rule) {
+    const st = rule.status || {};
+    if (st.problem) return ['not running: ' + st.problem, 'is-problem'];
+    if (!rule.enabled) return ['', ''];
+    if (st.needs_location) return ['needs a location', 'is-problem'];
+    const outside = (st.in_window === false) ? 'outside its window' : '';
+    if (!('state' in st)) return [outside, ''];
+    const left = (st.seconds_left !== null && st.seconds_left !== undefined) ? clock(st.seconds_left) : '';
+    // Why it is off (or going off) although its input last said otherwise.
+    const why = st.unreachable ? 'device unreachable' : outside;
+    switch (st.state) {
+        case 'on': return ['on', 'is-on'];
+        case 'waiting_off': return ['on, off in ' + left + (why ? ' (' + why + ')' : ''), 'is-on'];
+        case 'waiting_on': return ['off, on in ' + left, ''];
+        case 'off': return [why ? 'off, ' + why : 'off', ''];
+        default: return [outside || 'waiting for a value', ''];
+    }
+}
+
+function showState(rule) {
+    const el = document.querySelector(`.rule-state[data-rule-id="${rule.id}"]`);
+    if (!el) return;
+    const [words, cssClass] = stateWords(rule);
+    el.textContent = words;
+    el.className = 'rule-state' + (cssClass ? ' ' + cssClass : '');
 }
 
 // Format timestamps
@@ -502,6 +773,8 @@ async function refreshRuleStats() {
         const rules = await resp.json();
 
         for (const rule of rules) {
+            showState(rule);
+
             // Update trigger count
             const countEl = document.querySelector(`.trigger-count[data-rule-id="${rule.id}"]`);
             if (countEl) {
@@ -526,7 +799,8 @@ async function refreshRuleStats() {
     }
 }
 
-// Start auto-refresh
+// Start auto-refresh (and fill the state badges now)
+refreshRuleStats();
 setInterval(refreshRuleStats, 3000);
 
 function showCreateModal() {
@@ -535,9 +809,12 @@ function showCreateModal() {
     document.getElementById('ruleForm').reset();
     document.getElementById('ruleId').value = '';
     document.getElementById('actionsList').innerHTML = '';
-    document.querySelectorAll('.schedule-day').forEach(cb => cb.checked = true);
+    document.getElementById('exitActionsList').innerHTML = '';
+    setDays('schedule-day', null);
+    document.getElementById('scheduleKind').value = 'time';
     document.getElementById('scheduleTime').value = '18:00';
     document.getElementById('scheduleJitter').value = '0';
+    for (const p of WINDOW_PREFIXES) fillWindow(p, null);
     updateTriggerFields();
     addAction(); // Add one default action
     document.getElementById('ruleModal').style.display = 'flex';
@@ -547,6 +824,26 @@ function hideModal() {
     document.getElementById('ruleModal').style.display = 'none';
 }
 
+// Fill the schedule fields from a trigger. A cron the form cannot show as
+// a time of day stays text, and is saved back as it was written.
+function fillSchedule(trigger) {
+    const cron = (trigger.cron || '').trim();
+    const asTime = cron.match(/^(\d{1,2}) (\d{1,2}) \* \* \*$/);
+    if (trigger.at) {
+        document.getElementById('scheduleKind').value = trigger.at;
+        document.getElementById('scheduleOffset').value = trigger.offset_min || 0;
+    } else if (asTime) {
+        document.getElementById('scheduleKind').value = 'time';
+        document.getElementById('scheduleTime').value =
+            asTime[2].padStart(2, '0') + ':' + asTime[1].padStart(2, '0');
+    } else {
+        document.getElementById('scheduleKind').value = 'cron';
+        document.getElementById('scheduleCron').value = cron;
+    }
+    document.getElementById('scheduleJitter').value = trigger.jitter_minutes || 0;
+    setDays('schedule-day', trigger.days);
+}
+
 function editRule(ruleId) {
     editingRuleId = ruleId;
     document.getElementById('modalTitle').textContent = 'Edit Rule';
@@ -554,38 +851,46 @@ function editRule(ruleId) {
     fetch(`/api/rules/${ruleId}`)
         .then(r => r.json())
         .then(rule => {
+            const trigger = rule.trigger;
+            document.getElementById('ruleForm').reset();
             document.getElementById('ruleId').value = rule.id;
             document.getElementById('ruleName').value = rule.name;
-            document.getElementById('triggerType').value = rule.trigger.type;
+            document.getElementById('triggerType').value = trigger.type;
             document.getElementById('ruleEnabled').checked = rule.enabled;
-            updateTriggerFields();
+            for (const p of WINDOW_PREFIXES) fillWindow(p, null);
+            setDays('schedule-day', null);
 
-            if (rule.trigger.type === 'schedule') {
-                // Parse cron "min hour * * *" into time
-                const parts = (rule.trigger.cron || '').split(/\s+/);
-                if (parts.length >= 2) {
-                    const hh = String(parts[1]).padStart(2, '0');
-                    const mm = String(parts[0]).padStart(2, '0');
-                    document.getElementById('scheduleTime').value = `${hh}:${mm}`;
-                }
-                document.getElementById('scheduleJitter').value = rule.trigger.jitter_minutes || 0;
-                const days = rule.trigger.days || [];
-                document.querySelectorAll('.schedule-day').forEach(cb => {
-                    cb.checked = days.length === 0 || days.includes(cb.value);
-                });
+            if (trigger.type === 'schedule') {
+                fillSchedule(trigger);
+            } else if (trigger.type === 'time_window') {
+                fillWindow('window', trigger);
             } else {
-                document.getElementById('triggerComparison').value = rule.trigger.comparison;
-                document.getElementById('triggerSink').value = rule.trigger.sink_id;
-                document.getElementById('triggerValue').value = rule.trigger.value;
+                document.getElementById('triggerComparison').value = trigger.comparison;
+                document.getElementById('triggerSink').value = trigger.sink_id;
+                document.getElementById('triggerValue').value = trigger.value;
+                document.getElementById('triggerForS').value = trigger.for_s || 0;
+                document.getElementById('triggerHoldS').value = trigger.hold_s || 0;
+                document.getElementById('triggerCooldownS').value = trigger.cooldown_s || 0;
+                document.getElementById('triggerRelease').value =
+                    (trigger.release === null || trigger.release === undefined) ? '' : trigger.release;
+                document.getElementById('triggerStaleS').value =
+                    (trigger.stale_s === null || trigger.stale_s === undefined) ? '' : trigger.stale_s;
+                document.getElementById('duringEnabled').checked = !!rule.during;
+                if (rule.during) fillWindow('during', rule.during);
                 loadSinkInputs().then(() => {
-                    document.getElementById('triggerInput').value = rule.trigger.input_id;
+                    document.getElementById('triggerInput').value = trigger.input_id;
                 });
             }
+            updateTriggerFields();
 
             // Load actions
             document.getElementById('actionsList').innerHTML = '';
             for (const action of rule.actions) {
                 addAction(action);
+            }
+            document.getElementById('exitActionsList').innerHTML = '';
+            for (const action of rule.exit_actions || []) {
+                addAction(action, 'exitActionsList');
             }
 
             document.getElementById('ruleModal').style.display = 'flex';
@@ -640,9 +945,9 @@ async function loadSinkInputs() {
     }
 }
 
-function addAction(action = null) {
+function addAction(action = null, listId = 'actionsList') {
     const id = actionCounter++;
-    const container = document.getElementById('actionsList');
+    const container = document.getElementById(listId);
 
     const row = document.createElement('div');
     row.className = 'action-row';
@@ -814,18 +1119,10 @@ async function loadSinkControls(actionId) {
     }
 }
 
-function submitRule(event) {
-    event.preventDefault();
-
-    // Parse trigger value (try to convert to bool/number)
-    let triggerValue = document.getElementById('triggerValue').value;
-    if (triggerValue === 'true') triggerValue = true;
-    else if (triggerValue === 'false') triggerValue = false;
-    else if (!isNaN(parseFloat(triggerValue))) triggerValue = parseFloat(triggerValue);
-
-    // Collect actions
+// The actions in one of the form's two lists, as the API takes them.
+function collectActions(listId) {
     const actions = [];
-    document.querySelectorAll('.action-row').forEach(row => {
+    document.querySelectorAll(`#${listId} .action-row`).forEach(row => {
         const actionType = row.querySelector('.action-type').value;
         const targetId = row.querySelector('.action-target').value;
 
@@ -853,33 +1150,80 @@ function submitRule(event) {
 
         actions.push(action);
     });
+    return actions;
+}
 
+// The schedule trigger in the form.
+function readSchedule() {
+    const kind = document.getElementById('scheduleKind').value;
+    const trigger = { type: 'schedule' };
+    if (kind === 'sunrise' || kind === 'sunset') {
+        trigger.at = kind;
+        const offset = numberIn('scheduleOffset');
+        if (offset) trigger.offset_min = offset;
+    } else if (kind === 'cron') {
+        trigger.cron = document.getElementById('scheduleCron').value.trim();
+    } else {
+        const timeVal = document.getElementById('scheduleTime').value || '18:00';
+        const [hh, mm] = timeVal.split(':');
+        trigger.cron = `${parseInt(mm)} ${parseInt(hh)} * * *`;
+    }
+    const jitter = numberIn('scheduleJitter');
+    if (jitter > 0) trigger.jitter_minutes = jitter;
+    const days = checkedDays('schedule-day');
+    if (days.length > 0 && days.length < 7) trigger.days = days;
+    return trigger;
+}
+
+// The input trigger in the form, with what belongs to its type.
+function readInputTrigger(triggerType) {
+    // Parse trigger value (try to convert to bool/number)
+    let triggerValue = document.getElementById('triggerValue').value;
+    if (triggerValue === 'true') triggerValue = true;
+    else if (triggerValue === 'false') triggerValue = false;
+    else if (!isNaN(parseFloat(triggerValue))) triggerValue = parseFloat(triggerValue);
+
+    const trigger = {
+        type: triggerType,
+        sink_id: document.getElementById('triggerSink').value,
+        input_id: parseInt(document.getElementById('triggerInput').value),
+        comparison: document.getElementById('triggerComparison').value,
+        value: triggerValue,
+    };
+    if (triggerType === 'input_state') {
+        const forS = numberIn('triggerForS');
+        const holdS = numberIn('triggerHoldS');
+        const release = numberIn('triggerRelease', null);
+        const staleS = numberIn('triggerStaleS', null);
+        if (forS > 0) trigger.for_s = forS;
+        if (holdS > 0) trigger.hold_s = holdS;
+        if (release !== null && ORDERING.includes(trigger.comparison)) trigger.release = release;
+        if (staleS !== null) trigger.stale_s = staleS;
+    } else {
+        const cooldownS = numberIn('triggerCooldownS');
+        if (cooldownS > 0) trigger.cooldown_s = cooldownS;
+    }
+    return trigger;
+}
+
+function submitRule(event) {
+    event.preventDefault();
+
+    const actions = collectActions('actionsList');
     if (actions.length === 0) {
         showToast('Please add at least one action', 'warning');
         return;
     }
 
     const triggerType = document.getElementById('triggerType').value;
+    const isInput = (triggerType === 'input_change' || triggerType === 'input_state');
     let trigger;
     if (triggerType === 'schedule') {
-        const timeVal = document.getElementById('scheduleTime').value || '18:00';
-        const [hh, mm] = timeVal.split(':');
-        const cron = `${parseInt(mm)} ${parseInt(hh)} * * *`;
-        const jitter = parseFloat(document.getElementById('scheduleJitter').value) || 0;
-        const allDays = ['mon', 'tue', 'wed', 'thu', 'fri', 'sat', 'sun'];
-        const checkedDays = [];
-        document.querySelectorAll('.schedule-day:checked').forEach(cb => checkedDays.push(cb.value));
-        trigger = { type: 'schedule', cron };
-        if (jitter > 0) trigger.jitter_minutes = jitter;
-        if (checkedDays.length > 0 && checkedDays.length < 7) trigger.days = checkedDays;
+        trigger = readSchedule();
+    } else if (triggerType === 'time_window') {
+        trigger = Object.assign({ type: 'time_window' }, readWindow('window'));
     } else {
-        trigger = {
-            type: triggerType,
-            sink_id: document.getElementById('triggerSink').value,
-            input_id: parseInt(document.getElementById('triggerInput').value),
-            comparison: document.getElementById('triggerComparison').value,
-            value: triggerValue,
-        };
+        trigger = readInputTrigger(triggerType);
     }
 
     const ruleData = {
@@ -887,6 +1231,10 @@ function submitRule(event) {
         enabled: document.getElementById('ruleEnabled').checked,
         trigger,
         actions: actions,
+        // Sent every time, so that an edit can also take them away.
+        exit_actions: LEVEL_TYPES.includes(triggerType) ? collectActions('exitActionsList') : [],
+        during: (isInput && document.getElementById('duringEnabled').checked)
+            ? readWindow('during') : null,
     };
 
     const method = editingRuleId ? 'PUT' : 'POST';

@@ -77,6 +77,69 @@ routes:
   #     mirror_x: false
   #     mirror_y: false
 
+# Where the controller is, for rules that use sunrise and sunset. An admin
+# sets it on the Settings page, which writes this key; it can also be written
+# here. Degrees, north and east positive; one decimal place is enough. The
+# time zone is the host's. Without it, rules that use the sun wait.
+# location:
+#   latitude: 48.9
+#   longitude: 2.3
+
+# Rules (optional). Usually made on the Rules page and written here by
+# "Save Config". Device and route IDs are shown on their pages.
+rules:
+  # A light that follows presence, at night only: one rule, on while its
+  # condition holds. `actions` run when it turns on, `exit_actions` when it
+  # turns off.
+  # - name: "Hall light follows presence at night"
+  #   trigger:
+  #     type: input_state          # on while the condition holds
+  #     sink_id: "<id of the radar source>"
+  #     input_id: 0                # its "presence" input
+  #     comparison: eq             # eq, ne, gt, ge, lt, le
+  #     value: true
+  #     for_s: 1                   # must hold this long before the rule turns on
+  #     hold_s: 300                # stays on this long after it stops holding
+  #     stale_s: 60                # device unreachable this long counts as false
+  #   during:                      # only inside this time window
+  #     from: sunset               # "HH:MM" (in quotes), sunrise or sunset
+  #     to: sunrise
+  #     to_offset_min: -15         # minutes after the sun time; negative: before
+  #     # days: [fri, sat]         # the days the window may start on
+  #   actions:
+  #     - {type: enable_route, target_id: "<route id>"}
+  #   exit_actions:
+  #     - {type: disable_route, target_id: "<route id>"}
+  #
+  # A threshold with hysteresis: on below 20, off again only above 30.
+  # - name: "Evening light"
+  #   trigger: {type: input_state, sink_id: "<id>", input_id: 1,
+  #             comparison: lt, value: 20, release: 30}
+  #   actions: [{type: enable_route, target_id: "<route id>"}]
+  #   exit_actions: [{type: disable_route, target_id: "<route id>"}]
+  #
+  # On between two times, and right again after a restart in between.
+  # - name: "Porch light in the evening"
+  #   trigger: {type: time_window, from: sunset, from_offset_min: -20, to: "23:30"}
+  #   actions: [{type: enable_route, target_id: "<route id>"}]
+  #   exit_actions: [{type: disable_route, target_id: "<route id>"}]
+  #
+  # A moment: a sun time, or a cron line (minute hour day month weekday).
+  # Weekdays: mon to sun. As a number 0 is Monday here; standard cron has
+  # 0 = Sunday, so names are the safer way to write them.
+  # - name: "Blinds at sunrise at the weekend"
+  #   trigger: {type: schedule, at: sunrise, offset_min: 15, days: [sat, sun]}
+  #   actions: [{type: start_sequence, target_id: "<sequence id>"}]
+  # - name: "Every ten minutes on working days"
+  #   trigger: {type: schedule, cron: "*/10 * * * mon-fri"}
+  #   actions: [{type: start_sequence, target_id: "<sequence id>"}]
+  #
+  # Fires on a change; further matches are ignored for cooldown_s.
+  # - name: "Doorbell"
+  #   trigger: {type: input_change, sink_id: "<id>", input_id: 0,
+  #             comparison: changed_to, value: true, cooldown_s: 10}
+  #   actions: [{type: start_sequence, target_id: "<sequence id>"}]
+
 persistence:
   enabled: true
   file: "~/.config/ltp/routes.yaml"  # Save routes to file (not yet implemented)

@@ -76,6 +76,31 @@ Rules can now use cron-based time triggers with a time picker UI,
 day-of-week checkboxes, and optional jitter. Rules can trigger
 Start/Stop Sequence actions.
 
+### Rule State, Timing and Time Windows
+
+**Status**: Implemented 2026-12-10, tested in software; not yet run on
+hardware and not yet on `block`
+
+Rules that are on while a condition holds (`input_state` with `for_s`,
+`hold_s`, `release`, `stale_s`, `exit_actions`), above/below comparisons,
+`cooldown_s`, time windows (`during`, the `time_window` trigger) with clock
+times or sunrise/sunset, schedule repairs, and an admin Settings page that
+holds the controller's location.
+
+**See**: `docs/proposals/rule-engine-state-and-timing-plan.md`; its §11 is
+the record of what was built, what differs from the plan's wording and what
+is left.
+
+Left to do:
+
+- The hardware checks of the plan's §8 (presence light, only at night, a
+  radar power cut), with the owner present.
+- Before it goes to `block`: look at its `controller.yaml` for
+  `input_state` rules, which now fire once per period of the condition
+  holding, not on every matching event.
+- The sink path on reconnect (plan Phase 5, item 2): not done; findings in
+  the plan's §11.
+
 ### Sequence UI Improvements
 
 **Status**: DONE

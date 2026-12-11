@@ -1,0 +1,174 @@
+{% extends "base.html" %}
+
+{% block title %}Settings - LTP Controller{% endblock %}
+
+{% block content %}
+<div class="page-header">
+    <div>
+        <h1>Settings</h1>
+        <p class="subtitle">What this controller is set up with</p>
+    </div>
+</div>
+
+{% for setting in editable %}
+{% set value = values[setting.key] %}
+<section class="settings-card" data-setting="{{ setting.key }}">
+    <h2>{{ setting.label }}</h2>
+    <p class="settings-help">{{ setting.description }}</p>
+    <form class="settings-form" onsubmit="saveSetting(event, '{{ setting.key }}')">
+        <div class="form-row">
+            {% for field in setting.fields %}
+            <div class="form-group">
+                <label for="{{ setting.key }}-{{ field.key }}">{{ field.label }}</label>
+                <input type="number" id="{{ setting.key }}-{{ field.key }}" data-field="{{ field.key }}"
+                       min="{{ '%g' | format(field.minimum) }}" max="{{ '%g' | format(field.maximum) }}" step="any" required
+                       value="{{ value[field.key] if value else '' }}" placeholder="not set">
+                <span class="field-hint">{{ field.hint }}, {{ '%g' | format(field.minimum) }} to {{ '%g' | format(field.maximum) }}</span>
+            </div>
+            {% endfor %}
+        </div>
+        <div class="settings-buttons">
+            <button type="submit" class="btn btn-primary">Save</button>
+            <button type="button" class="btn" onclick="clearSetting('{{ setting.key }}')">Clear</button>
+            <span class="settings-result" id="{{ setting.key }}-result" role="status"></span>
+        </div>
+    </form>
+    {% if setting.key == 'location' %}
+    <p class="settings-note" id="sun-today">
+        {% if sun_today is none %}
+        Not set: rules that use sunrise or sunset wait for it.
+        {% elif sun_today.polar == 'day' %}
+        With this location the sun does not set today.
+        {% elif sun_today.polar == 'night' %}
+        With this location the sun does not rise today.
+        {% else %}
+        With this location: sunrise <strong>{{ sun_today.sunrise }}</strong>, sunset <strong>{{ sun_today.sunset }}</strong> today, in this host's time zone.
+        {% endif %}
+    </p>
+    {% endif %}
+    <p class="settings-note">
+        {% if config_path %}
+        A change takes effect at once and is written to <code>{{ config_path }}</code>, under
+        <code>{{ setting.key }}:</code>. The file is rewritten, which drops comments written in it by hand.
+        {% else %}
+        This controller was started without a config file: a change takes effect at once and
+        holds until the controller restarts.
+        {% endif %}
+    </p>
+</section>
+{% endfor %}
+
+<section class="settings-card">
+    <h2>Set when the controller starts</h2>
+    <p class="settings-help">
+        Shown as the controller is running with them. They are taken at start from
+        {% if config_path %}<code>{{ config_path }}</code>{% else %}the config file{% endif %} or the command line,
+        and a change needs a restart. Users, tokens, certificates and the address the web interface
+        listens on are set there too, and never from this page.
+    </p>
+    {% for group in running %}
+    <h3>{{ group.group }} <code class="settings-key">{{ group.key }}:</code></h3>
+    <table class="settings-table">
+        {% for label, value in group['items'] %}
+        <tr><th scope="row">{{ label }}</th><td>{{ value }}</td></tr>
+        {% endfor %}
+    </table>
+    {% else %}
+    <p class="settings-help">(not available)</p>
+    {% endfor %}
+</section>
+
+<style>
+/* Colours are the site's own variables (style.css), so that the page is
+   right in the dark and in the light theme. */
+.page-header { margin-bottom: 1.5rem; }
+.page-header h1 { margin: 0; }
+.page-header .subtitle { margin: 0.25rem 0 0 0; color: var(--text-secondary); }
+.settings-card {
+    background: var(--bg-secondary);
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    padding: 1rem 1.25rem;
+    margin-bottom: 1rem;
+    max-width: 48rem;
+}
+.settings-card h2 { margin: 0 0 0.5rem 0; font-size: 1.15rem; }
+.settings-card h3 { margin: 1rem 0 0.25rem 0; font-size: 0.95rem; }
+.settings-help, .settings-note, .field-hint {
+    color: var(--text-secondary);
+    font-size: 0.85rem;
+}
+.settings-help { margin: 0 0 0.75rem 0; }
+.settings-note { margin: 0.75rem 0 0 0; }
+.field-hint { display: block; margin-top: 0.25rem; }
+.settings-key { font-weight: normal; color: var(--text-secondary); }
+.form-row { display: flex; gap: 1rem; flex-wrap: wrap; }
+.form-row .form-group { flex: 1; min-width: 12rem; }
+.form-group label {
+    display: block;
+    margin-bottom: 0.25rem;
+    font-size: 0.9rem;
+    color: var(--text-secondary);
+}
+.form-group input[type="number"] {
+    width: 100%;
+    padding: 0.5rem;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--bg-primary);
+    color: var(--text-primary);
+}
+.settings-buttons { display: flex; gap: 0.5rem; align-items: center; margin-top: 0.75rem; }
+.settings-result { font-size: 0.85rem; color: var(--text-secondary); }
+.settings-table { border-collapse: collapse; }
+.settings-table th, .settings-table td { text-align: left; padding: 0.2rem 1.5rem 0.2rem 0; font-size: 0.9rem; }
+.settings-table th { font-weight: normal; color: var(--text-secondary); }
+</style>
+{% endblock %}
+
+{% block scripts %}
+<script>
+// Send one setting to the controller; value null clears it.
+async function putSetting(key, value) {
+    const result = document.getElementById(key + '-result');
+    result.textContent = 'Saving...';
+    try {
+        const resp = await fetch('/api/settings', {
+            method: 'PUT',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ [key]: value }),
+        });
+        const data = await resp.json();
+        if (!resp.ok || data.error) {
+            result.textContent = '';
+            showToast('Error: ' + (data.error || resp.status), 'error');
+            return;
+        }
+        if (data.saved) {
+            showToast('Saved', 'success');
+        } else {
+            showToast(data.note || 'Applied, not saved', 'warning');
+        }
+        // Reload so that everything computed from the setting is shown anew.
+        location.reload();
+    } catch (err) {
+        result.textContent = '';
+        showToast('Error: ' + err.message, 'error');
+    }
+}
+
+function saveSetting(event, key) {
+    event.preventDefault();
+    const value = {};
+    document.querySelectorAll(`[data-setting="${key}"] input[data-field]`).forEach(input => {
+        value[input.dataset.field] = parseFloat(input.value);
+    });
+    putSetting(key, value);
+}
+
+async function clearSetting(key) {
+    if (!await confirmAction('Clear this setting?')) return;
+    putSetting(key, null);
+}
+</script>
+{% endblock %}

@@ -33,6 +33,12 @@ SOURCE_RETRY_S = 5.0
 # Type for input event callbacks
 # (sink_id, input_id, name, input_type, old_value, new_value)
 InputEventCallback = Callable[[str, int, str, str, Any, Any], None]
+# Type for input load callbacks: (device_id, input_id, value)
+InputLoadCallback = Callable[[str, int, Any], None]
+
+# Callback for a device's inputs starting or ceasing to be heard:
+# (device_id, connected)
+InputConnectionCallback = Callable[[str, bool], None]
 
 
 class InputEventManager:
@@ -52,6 +58,9 @@ class InputEventManager:
         self._pool = connection_pool
         self._input_states: dict[str, dict[int, InputState]] = {}  # sink_id -> {input_id -> state}
         self._listeners: list[InputEventCallback] = []
+        self._load_listeners: list[InputLoadCallback] = []
+        self._connection_listeners: list[InputConnectionCallback] = []
+        self._heard: dict[str, bool] = {}  # is_connected() as connection listeners last heard it
         self._running = False
         self._retry_task: asyncio.Task | None = None
         # Sources: one held connection to each that declares inputs.
@@ -65,6 +74,7 @@ class InputEventManager:
         """Carry a device's known input states over to its new stable ID."""
         if old_id in self._input_states and new_id not in self._input_states:
             self._input_states[new_id] = self._input_states.pop(old_id)
+        self._heard.pop(old_id, None)  # reported afresh under the new ID
         # A source's connection reports under the ID it was opened with:
         # drop it; the retry loop reconnects under the new one.
         self._source_has_inputs.pop(old_id, None)
@@ -95,6 +105,58 @@ class InputEventManager:
         """Remove a listener."""
         if callback in self._listeners:
             self._listeners.remove(callback)
+
+    def add_load_listener(self, callback: InputLoadCallback) -> None:
+        """Add a listener for input values read from a device.
+
+        Called with (device_id, input_id, value) for every input in a
+        capability reply: when a device's inputs are first loaded, and each
+        time they are loaded again. This is not an input event: the value
+        may be the one already known. It is how a level rule learns its
+        input's current value without waiting for it to change.
+        """
+        if callback not in self._load_listeners:
+            self._load_listeners.append(callback)
+
+    def remove_load_listener(self, callback: InputLoadCallback) -> None:
+        """Remove a load listener."""
+        if callback in self._load_listeners:
+            self._load_listeners.remove(callback)
+
+    def add_connection_listener(self, callback: InputConnectionCallback) -> None:
+        """Add a listener for a device's inputs starting or ceasing to be
+        heard.
+
+        Called with (device_id, connected) for a device whose inputs are
+        known, once when they are first loaded and then at every change of
+        is_connected(): the connection dropped or came back, or the
+        controller marked the device offline. A drop is noticed at the next
+        pass of the retry loop, so within SOURCE_RETRY_S. When a connection
+        comes back, the values read on it are reported first (to the event
+        and load listeners) and the connection after them.
+        """
+        if callback not in self._connection_listeners:
+            self._connection_listeners.append(callback)
+
+    def remove_connection_listener(self, callback: InputConnectionCallback) -> None:
+        """Remove a connection listener."""
+        if callback in self._connection_listeners:
+            self._connection_listeners.remove(callback)
+
+    def _check_connections(self) -> None:
+        """Tell the connection listeners of every device with known inputs
+        whose connection came or went since they were last told."""
+        for device_id in list(self._input_states):
+            connected = self.is_connected(device_id)
+            if self._heard.get(device_id) is connected:
+                continue
+            self._heard[device_id] = connected
+            logger.debug(f"Inputs of {device_id}: {'heard' if connected else 'not heard'}")
+            for listener in list(self._connection_listeners):
+                try:
+                    listener(device_id, connected)
+                except Exception as e:
+                    logger.error(f"Input connection listener error: {e}")
 
     def get_inputs_for_device(self, device_id: str) -> list[InputState]:
         """Get all known inputs for a sink or a source."""
@@ -183,6 +245,8 @@ class InputEventManager:
         if is_online:
             # New sink or sink came online - load its inputs
             asyncio.create_task(self._load_inputs_for_sink(sink))
+        else:
+            self._check_connections()
 
     def _on_source_change(self, source: DeviceState, is_online: bool) -> None:
         """Source discovered, re-advertised or gone: (re)connect or drop."""
@@ -192,6 +256,7 @@ class InputEventManager:
             client = self._source_clients.pop(source.id, None)
             if client is not None:
                 self._spawn(client.close())
+            self._check_connections()
 
     async def _connect_source(self, source: DeviceState) -> None:
         """Probe a source for inputs; hold a connection to it if it has any.
@@ -234,6 +299,9 @@ class InputEventManager:
             self._source_clients[source_id] = client
             client = None  # kept
             self._load_input_states(source_id, inputs, notify_changes=True)
+            # After the values: a rule that went by "unreachable" must not
+            # be handed the value from before the gap as the current one.
+            self._check_connections()
             logger.info(f"Listening to {len(inputs)} inputs of source {source.name}")
         except Exception as e:
             logger.debug(f"Source {source.name}: no input connection ({type(e).__name__}: {e})")
@@ -257,6 +325,8 @@ class InputEventManager:
         yet, and reconnect to sources whose input connection dropped."""
         while self._running:
             await asyncio.sleep(SOURCE_RETRY_S)
+
+            self._check_connections()
 
             for source in self.controller.online_sources:
                 known = self._source_has_inputs.get(source.id)
@@ -326,6 +396,7 @@ class InputEventManager:
             return
 
         self._load_input_states(sink_id, inputs)
+        self._check_connections()
         logger.info(f"Loaded {len(inputs)} initial inputs for sink {sink_id}")
 
     def _load_input_states(
@@ -348,6 +419,11 @@ class InputEventManager:
             states[input_id] = state
             if notify_changes and old is not None and old.value != state.value:
                 self._notify(device_id, state, old.value)
+            for listener in list(self._load_listeners):
+                try:
+                    listener(device_id, input_id, state.value)
+                except Exception as e:
+                    logger.error(f"Input load listener error: {e}")
 
     def _notify(self, device_id: str, state: InputState, old_value: Any) -> None:
         for listener in self._listeners:

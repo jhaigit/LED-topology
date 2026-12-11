@@ -21,6 +21,7 @@
         <div class="navbar-brand">
             <a href="/">LTP Controller</a>
         </div>
+        {% set is_admin = not auth_enabled or (principal and principal.role == 'admin') %}
         <ul class="navbar-nav">
             <li><a href="/" class="{% if request.path == '/' %}active{% endif %}">Dashboard</a></li>
             <li><a href="/sources" class="{% if request.path == '/sources' %}active{% endif %}">Sources</a></li>
@@ -31,8 +32,10 @@
             <li><a href="/fleets" class="{% if request.path == '/fleets' %}active{% endif %}">Fleets</a></li>
             <li><a href="/rules" class="{% if request.path == '/rules' %}active{% endif %}">Rules</a></li>
             <li><a href="/preview" class="{% if request.path == '/preview' %}active{% endif %}">Preview</a></li>
+            {% if is_admin %}
+            <li><a href="/settings" class="{% if request.path == '/settings' %}active{% endif %}">Settings</a></li>
+            {% endif %}
         </ul>
-        {% set is_admin = not auth_enabled or (principal and principal.role == 'admin') %}
         {% set can_manage_scenes = is_admin or (principal and principal.role == 'operator' and principal.scope.scenes == 'manage') %}
         <div class="navbar-actions">
             <div class="scenes-wrapper">

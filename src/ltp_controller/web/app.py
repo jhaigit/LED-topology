@@ -13,11 +13,19 @@ from flask import Flask, jsonify, render_template, request
 from ltp_controller import __version__
 from ltp_controller.controller import Controller
 from ltp_controller.security import WebSecuritySettings
+from ltp_controller.settings import EDITABLE, read_location, write_setting
 from ltp_controller.web.auth import init_auth
 from ltp_controller.input_manager import InputEventManager
 from ltp_controller.router import Route, RouteMode, RouteTransform, RoutingEngine
-from ltp_controller.rule_engine import RuleEngine
-from ltp_controller.rules import Action, ActionType, ComparisonOp, Trigger, TriggerType
+from ltp_controller.rule_engine import KEEP, RuleEngine
+from ltp_controller.rules import (
+    Action,
+    ActionType,
+    ComparisonOp,
+    TimeWindow,
+    Trigger,
+    TriggerType,
+)
 from ltp_controller.scalar_sources import ScalarSourceManager, SCALAR_SOURCE_TYPES
 from ltp_controller.sequence import SequenceManager, SequenceStep, SequenceState
 from ltp_controller.sink_control import SinkController
@@ -68,6 +76,7 @@ def create_app(
     keystore: Any = None,
     fleet_store: Any = None,
     fleet_identity: Any = None,
+    running_settings: list[dict[str, Any]] | None = None,
 ) -> Flask:
     """Create and configure the Flask application."""
     template_dir = Path(__file__).parent / "templates"
@@ -2276,7 +2285,86 @@ def create_app(
             routes=routes_data,
             virtual_sources=vs_data,
             sequences=seq_data,
+            # Today's sunrise and sunset as computed, or None with no location
+            # set. The times are shown to anyone who can see this page; the
+            # coordinates they come from are not (they are on /settings).
+            sun_today=rule_engine.sun_today() if rule_engine else None,
         )
+
+    # ==================== Settings ====================
+
+    def _setting_values() -> dict[str, Any]:
+        """The editable settings as they are now, by their key in the file."""
+        location = rule_engine.location if rule_engine else None
+        return {
+            "location": (
+                {"latitude": location[0], "longitude": location[1]} if location else None
+            )
+        }
+
+    def _apply_setting(key: str, value: dict[str, Any] | None) -> None:
+        """Make a changed setting take effect in the running controller."""
+        if key == "location":
+            if not rule_engine:
+                raise ValueError("the rule engine is not available")
+            rule_engine.set_location(read_location(value))
+
+    @app.route("/settings")
+    def settings_page() -> str:
+        """The controller's settings (admin-only, see the policy table)."""
+        return render_template(
+            "settings.html",
+            editable=list(EDITABLE.values()),
+            values=_setting_values(),
+            running=running_settings or [],
+            config_path=config_path,
+            sun_today=rule_engine.sun_today() if rule_engine else None,
+        )
+
+    @app.route("/api/settings")
+    def api_settings_get() -> Any:
+        """The editable settings and whether changes to them can be saved."""
+        return jsonify({"settings": _setting_values(), "config_file": bool(config_path)})
+
+    @app.route("/api/settings", methods=["PUT"])
+    def api_settings_put() -> Any:
+        """Change editable settings: {"location": {"latitude": .., "longitude": ..}},
+        or null to clear one.
+
+        A change takes effect at once and is written to the config file in
+        the same step, touching only that setting's own key. With no config
+        file, or one that cannot be written, the change still holds until
+        the next restart and the reply says it was not saved.
+        """
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict) or not data:
+            return jsonify({"error": "No settings given"}), 400
+        try:
+            unknown = sorted(set(data) - set(EDITABLE))
+            if unknown:
+                raise ValueError(f"'{unknown[0]}' is not a setting that can be changed here")
+            # Everything is checked before anything is changed.
+            checked = {key: EDITABLE[key].read(raw) for key, raw in data.items()}
+            for key, value in checked.items():
+                _apply_setting(key, value)
+        except ValueError as e:
+            return jsonify({"error": f"Invalid setting: {e}"}), 400
+
+        reply: dict[str, Any] = {"status": "ok", "settings": _setting_values(), "saved": False}
+        if not config_path:
+            reply["note"] = (
+                "Applied. The controller was started without a config file, "
+                "so this holds until it restarts."
+            )
+            return jsonify(reply)
+        try:
+            for key, value in checked.items():
+                write_setting(config_path, key, value)
+            reply["saved"] = True
+        except (OSError, ValueError) as e:
+            logger.warning(f"Setting not saved: {e}")
+            reply["note"] = f"Applied, but not saved to the config file: {e}"
+        return jsonify(reply)
 
     # ==================== API: Inputs ====================
 
@@ -2376,12 +2464,24 @@ def create_app(
 
     # ==================== API: Rules ====================
 
+    def _rule_json(rule: Any) -> dict[str, Any]:
+        """A rule as the API gives it: what is saved, plus `status`, how the
+        rule stands now (RuleEngine.rule_status). The status is added here
+        and not by Rule.to_dict, so it never reaches controller.yaml."""
+        data: dict[str, Any] = rule.to_dict()
+        data["status"] = (rule_engine.rule_status(rule.id) if rule_engine else None) or {}
+        return data
+
+    def _window_from(data: Any) -> TimeWindow | None:
+        """A rule's `during` from a request: absent, null or {} is no window."""
+        return TimeWindow.from_dict(data) if data else None
+
     @app.route("/api/rules")
     def api_rules_list() -> Any:
         """List all rules."""
         if not rule_engine:
             return jsonify({"error": "Rule engine not available"}), 503
-        return jsonify([r.to_dict() for r in rule_engine.rules])
+        return jsonify([_rule_json(r) for r in rule_engine.rules])
 
     @app.route("/api/rules", methods=["POST"])
     def api_rules_create() -> Any:
@@ -2410,18 +2510,22 @@ def create_app(
 
             # Parse actions
             actions = [Action.from_dict(action_data) for action_data in data["actions"]]
+            exit_actions = [Action.from_dict(a) for a in data.get("exit_actions") or []]
 
-            # Create rule
+            # Create rule. The engine validates it (a release on the wrong
+            # side, a window with equal bounds, ...): a ValueError is a 400.
             rule = rule_engine.create_rule(
                 name=data["name"],
                 trigger=trigger,
                 actions=actions,
                 enabled=data.get("enabled", True),
+                exit_actions=exit_actions,
+                during=_window_from(data.get("during")),
             )
 
-            return jsonify(rule.to_dict()), 201
+            return jsonify(_rule_json(rule)), 201
 
-        except (KeyError, ValueError) as e:
+        except (KeyError, ValueError, TypeError) as e:
             return jsonify({"error": f"Invalid data: {e}"}), 400
 
     @app.route("/api/rules/<rule_id>")
@@ -2434,7 +2538,7 @@ def create_app(
         if not rule:
             return jsonify({"error": "Rule not found"}), 404
 
-        return jsonify(rule.to_dict())
+        return jsonify(_rule_json(rule))
 
     @app.route("/api/rules/<rule_id>", methods=["PUT"])
     def api_rule_update(rule_id: str) -> Any:
@@ -2460,19 +2564,25 @@ def create_app(
             actions = None
             if "actions" in data:
                 actions = [Action.from_dict(action_data) for action_data in data["actions"]]
+            exit_actions = None
+            if "exit_actions" in data:
+                exit_actions = [Action.from_dict(a) for a in data["exit_actions"] or []]
 
-            # Update rule
+            # Update rule. A key that is absent leaves that part as it is;
+            # "during": null removes the window.
             updated_rule = rule_engine.update_rule(
                 rule_id,
                 name=data.get("name"),
                 trigger=trigger,
                 actions=actions,
                 enabled=data.get("enabled"),
+                exit_actions=exit_actions,
+                during=_window_from(data["during"]) if "during" in data else KEEP,
             )
 
-            return jsonify(updated_rule.to_dict())
+            return jsonify(_rule_json(updated_rule))
 
-        except (KeyError, ValueError) as e:
+        except (KeyError, ValueError, TypeError) as e:
             return jsonify({"error": f"Invalid data: {e}"}), 400
 
     @app.route("/api/rules/<rule_id>", methods=["DELETE"])

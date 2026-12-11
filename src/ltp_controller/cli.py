@@ -19,6 +19,7 @@ from ltp_controller.rule_engine import RuleEngine
 from ltp_controller.rules import Action, ActionType, ComparisonOp, Trigger, TriggerType
 from ltp_controller.scalar_sources import ScalarSourceManager, SCALAR_SOURCE_TYPES
 from ltp_controller.sequence import SequenceManager
+from ltp_controller.settings import describe_running_settings, read_location
 from ltp_controller.sink_connection_pool import SinkConnectionPool
 from ltp_controller.sink_control import SinkController
 from ltp_controller.virtual_sources import VirtualSourceManager
@@ -231,6 +232,7 @@ async def run_controller(
     web_security: Any = None,
     web_ssl_context: Any = None,
     web_scheme: str = "http",
+    running_settings: list[dict[str, Any]] | None = None,
 ) -> None:
     """Run the controller."""
     stop_event = asyncio.Event()
@@ -298,6 +300,7 @@ async def run_controller(
                 keystore=connection_pool.keystore,
                 fleet_store=fleet_store,
                 fleet_identity=fleet_identity,
+                running_settings=running_settings,
             )
 
             from ltp_controller.web.server import ControllerWSGIServer
@@ -376,8 +379,9 @@ def main() -> int:
 
     # Setup logging
     log_config = config.get("logging", {})
+    log_level = args.log_level or log_config.get("level", "info")
     setup_logging(
-        level=args.log_level or log_config.get("level", "info"),
+        level=log_level,
         log_file=args.log_file or log_config.get("file"),
     )
 
@@ -415,12 +419,13 @@ def main() -> int:
             return 1
 
     # Create controller
+    health_check_interval = config.get("discovery", {}).get("health_check_interval", 10.0)
     controller = Controller(
         name=name,
         display_name=display_name,
         description=description,
         device_id=device_id,
-        health_check_interval=config.get("discovery", {}).get("health_check_interval", 10.0),
+        health_check_interval=health_check_interval,
     )
 
     # Load the device keystore (Layer 2 PSKs) and wire it into the pool so
@@ -481,6 +486,16 @@ def main() -> int:
 
     # Wire sequence manager to use rule engine's action executor
     sequence_manager.set_action_executor(rule_engine._execute_action)
+
+    # Where the controller is, for sunrise and sunset. Not set: rules that
+    # need the sun wait until an admin sets it on the Settings page.
+    try:
+        location = read_location(config.get("location"))
+    except ValueError as e:
+        logger.warning(f"Ignoring 'location' in the config: {e}")
+        location = None
+    if location is not None:
+        rule_engine.set_location(location)
 
     # Load pre-configured rules
     rules_config = config.get("rules", [])
@@ -554,6 +569,19 @@ def main() -> int:
                 web_security=web_security,
                 web_ssl_context=web_ssl_context,
                 web_scheme=web_scheme,
+                running_settings=describe_running_settings(
+                    name=name,
+                    display_name=display_name,
+                    description=description,
+                    web_host=web_host,
+                    web_port=web_port,
+                    web_scheme=web_scheme,
+                    tls_mode=args.tls or web_config.get("tls", {}).get("mode", "auto"),
+                    auth_enabled=bool(web_security and web_security.auth_enabled),
+                    public_read=bool(web_security and web_security.public_read),
+                    health_check_interval=health_check_interval,
+                    log_level=log_level,
+                ),
             )
         )
     except KeyboardInterrupt:

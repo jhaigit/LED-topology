@@ -124,6 +124,12 @@ _R = Requirement
 _POLICY: list[tuple[frozenset[str], re.Pattern[str], Any]] = [
     # --- admin surface ---
     (frozenset({"POST"}), re.compile(r"^/api/config/save$"), _R(min_role="admin")),
+    # The Settings page and its API hold the controller's location. The
+    # reads are listed because an unlisted read is open to a viewer, and
+    # with public_read to anyone; the write is listed so that the rule is
+    # in this table and not only in the default below.
+    (frozenset({"GET"}), re.compile(r"^/settings$"), _R(min_role="admin")),
+    (frozenset({"GET", "PUT"}), re.compile(r"^/api/settings$"), _R(min_role="admin")),
     # --- config exports reveal full rule/route definitions ---
     (frozenset({"GET"}), re.compile(r"^/api/config/.*export$"), _R(min_role="operator")),
     # --- automation (rules, sequences, schedule triggers ride on rules) ---

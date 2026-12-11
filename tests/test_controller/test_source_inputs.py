@@ -257,6 +257,206 @@ async def test_rule_fires_on_a_source_input(controller_rig):
         await source.stop()
 
 
+# --- level rules, end to end ---------------------------------------------------
+
+# Seconds a level rule in these tests stays on after presence ends: long
+# enough to see the route still enabled, short enough not to slow the suite.
+SHORT_HOLD_S = 0.3
+
+
+def presence_light(engine: RuleEngine, source_id: str, hold_s: float = SHORT_HOLD_S):
+    return engine.create_rule(
+        "Hall light follows presence",
+        Trigger(
+            type=TriggerType.INPUT_STATE, sink_id=source_id, input_id=0,
+            comparison=ComparisonOp.EQUALS, value=True, hold_s=hold_s,
+        ),
+        [Action(type=ActionType.ENABLE_ROUTE, target_id="hall-route")],
+        exit_actions=[Action(type=ActionType.DISABLE_ROUTE, target_id="hall-route")],
+    )
+
+
+@pytest.fixture
+async def engine_rig(controller_rig):
+    controller, inputs, _ = controller_rig
+    log = []
+
+    async def enable_route(route_id):
+        log.append(("enable", route_id))
+        return True
+
+    async def disable_route(route_id):
+        log.append(("disable", route_id))
+        return True
+
+    router = MagicMock()
+    router.enable_route = AsyncMock(side_effect=enable_route)
+    router.disable_route = AsyncMock(side_effect=disable_route)
+    engine = RuleEngine(controller, router, None, inputs)
+    engine.set_event_loop(asyncio.get_running_loop())
+    engine.start()
+    try:
+        yield controller, inputs, engine, log
+    finally:
+        engine.stop()
+
+
+async def test_a_level_rule_enables_a_route_and_disables_it_after_its_hold(engine_rig):
+    controller, inputs, engine, log = engine_rig
+    source = await start_source()
+    try:
+        source_id = discover(controller, source.control_port)
+        rule = presence_light(engine, source_id)
+        await until(lambda: inputs.is_connected(source_id), "connected")
+        # Nobody there when the rule first hears of it: after the hold it is
+        # brought to "off".
+        await until(lambda: log == [("disable", "hall-route")], "the first value settled")
+        assert engine.rule_status(rule.id)["state"] == "off"
+
+        loop = asyncio.get_running_loop()
+        source._pattern.set_input(0, True)
+        await until(lambda: len(log) == 2, "the route enabled")
+        source._pattern.set_input(0, False)
+        left_at = loop.time()
+        await until(lambda: engine.rule_status(rule.id)["state"] == "waiting_off", "the hold")
+        assert 0 < engine.rule_status(rule.id)["seconds_left"] <= SHORT_HOLD_S
+        await until(lambda: len(log) == 3, "the route disabled")
+        assert loop.time() - left_at >= SHORT_HOLD_S * 0.9  # not before the hold was over
+        assert log[1:] == [("enable", "hall-route"), ("disable", "hall-route")]
+        assert rule.trigger_count == 1
+    finally:
+        await source.stop()
+
+
+async def test_a_return_during_the_hold_keeps_the_route_enabled(engine_rig):
+    controller, _inputs, engine, log = engine_rig
+    source = await start_source(initial=True)
+    try:
+        source_id = discover(controller, source.control_port)
+        rule = presence_light(engine, source_id, hold_s=0.5)
+        # Someone is there when the source is first heard: on, from its first value.
+        await until(lambda: log == [("enable", "hall-route")], "on from the first value")
+        source._pattern.set_input(0, False)
+        await until(lambda: engine.rule_status(rule.id)["state"] == "waiting_off", "the hold")
+        source._pattern.set_input(0, True)
+        await until(lambda: engine.rule_status(rule.id)["state"] == "on", "back on")
+        await asyncio.sleep(0.7)  # past where the hold would have ended
+        assert log == [("enable", "hall-route")]
+    finally:
+        await source.stop()
+
+
+async def test_a_level_rule_created_after_the_source_connected_gets_its_first_value(engine_rig):
+    controller, inputs, engine, log = engine_rig
+    source = await start_source(initial=True)
+    try:
+        source_id = discover(controller, source.control_port)
+        await until(lambda: inputs.is_connected(source_id), "connected")
+        assert log == []
+        rule = presence_light(engine, source_id)  # no event will come: presence stays true
+        await until(lambda: log == [("enable", "hall-route")], "the route enabled")
+        assert engine.rule_status(rule.id)["state"] == "on"
+    finally:
+        await source.stop()
+
+
+async def test_load_listeners_hear_every_value_read_including_the_first(controller_rig):
+    controller, inputs, heard = controller_rig
+    loaded = []
+    inputs.add_load_listener(lambda *value: loaded.append(value))
+    source = await start_source(initial=True)
+    try:
+        source_id = discover(controller, source.control_port)
+        await until(lambda: len(loaded) == 2, "both inputs read")
+        assert loaded == [(source_id, 0, True), (source_id, 1, "none")]
+        assert heard == []  # a value that is read is not an input event
+    finally:
+        await source.stop()
+
+
+# --- unreachable devices -------------------------------------------------------
+
+# Seconds a rule in these tests waits before it counts a silent device as
+# gone, and seconds between the input manager's looks at its connections
+# (5 s in service): both short, so that the tests take about a second.
+SHORT_STALE_S = 0.3
+FAST_RETRY_S = 0.05
+
+
+@pytest.fixture
+def fast_retry(monkeypatch):
+    """Ask for it before the rig: the retry loop reads the time at each pass."""
+    monkeypatch.setattr("ltp_controller.input_manager.SOURCE_RETRY_S", FAST_RETRY_S)
+
+
+async def test_connection_listeners_hear_a_source_come_go_and_come_back(
+    fast_retry, controller_rig
+):
+    controller, inputs, _ = controller_rig
+    told = []  # (connected, the value of input 0 on record when it was said)
+
+    def listener(device_id, connected):
+        told.append((connected, inputs.get_input_state(device_id, 0).value))
+
+    inputs.add_connection_listener(listener)
+    device_id = uuid.uuid4()
+    first = await start_source(initial=True)
+    source_id = discover(controller, first.control_port, device_id=device_id)
+    await until(lambda: told == [(True, True)], "the first connection reported")
+    await first.stop()
+    await until(lambda: len(told) == 2, "the drop reported")
+    assert told[1] == (False, True)  # the last value heard stays on record
+
+    # Back (new port, as after a restart) with nobody there: the value read
+    # on the new connection is in place before the connection is reported.
+    second = await start_source(initial=False)
+    try:
+        discover(controller, second.control_port, device_id=device_id)
+        await until(lambda: len(told) == 3, "the return reported")
+        assert told[2] == (True, False)
+        assert inputs.is_connected(source_id)
+
+        inputs.remove_connection_listener(listener)
+    finally:
+        await second.stop()
+    await until(lambda: not inputs.is_connected(source_id), "the second drop")
+    await asyncio.sleep(4 * FAST_RETRY_S)
+    assert len(told) == 3  # a removed listener hears no more
+
+
+async def test_stopping_a_source_turns_a_level_rule_off_after_stale_s_and_hold_s(
+    fast_retry, engine_rig
+):
+    controller, inputs, engine, log = engine_rig
+    loop = asyncio.get_running_loop()
+    source = await start_source()
+    try:
+        source_id = discover(controller, source.control_port)
+        rule = engine.create_rule(
+            "Hall light follows presence",
+            Trigger(
+                type=TriggerType.INPUT_STATE, sink_id=source_id, input_id=0,
+                comparison=ComparisonOp.EQUALS, value=True,
+                hold_s=SHORT_HOLD_S, stale_s=SHORT_STALE_S,
+            ),
+            [Action(type=ActionType.ENABLE_ROUTE, target_id="hall-route")],
+            exit_actions=[Action(type=ActionType.DISABLE_ROUTE, target_id="hall-route")],
+        )
+        await until(lambda: inputs.is_connected(source_id), "connected")
+        source._pattern.set_input(0, True)
+        await until(lambda: engine.rule_status(rule.id)["state"] == "on", "the rule on")
+        log.clear()
+    finally:
+        await source.stop()  # the power cut, with someone in the room
+    stopped_at = loop.time()
+
+    await until(lambda: log == [("disable", "hall-route")], "the route disabled")
+    assert loop.time() - stopped_at >= (SHORT_STALE_S + SHORT_HOLD_S) * 0.9
+    status = engine.rule_status(rule.id)
+    assert status["state"] == "off" and status["unreachable"] is True
+    assert inputs.get_input_state(source_id, 0).value is True  # the last value heard
+
+
 # --- the web UI --------------------------------------------------------------
 
 
@@ -284,12 +484,16 @@ def _web_client(inputs: InputEventManager, rules=(), sinks=()):
         ), secret_key=b"t" * 32,
         secure_cookies=False, public_read=True,
     )
-    rule_engine = MagicMock(rules=list(rules))
+    # A real engine, not started: it holds the rules and answers for them.
+    rule_engine = RuleEngine(controller, MagicMock(routes=[]), None, inputs)
+    rule_engine.load_from_config([rule.to_dict() for rule in rules])
     app = create_app(
         controller=controller, router=MagicMock(routes=[]), web_security=settings,
         keystore=KeyStore(), input_manager=inputs, rule_engine=rule_engine,
     )
-    return app.test_client()
+    client = app.test_client()
+    client.rule_engine = rule_engine
+    return client
 
 
 @pytest.fixture(autouse=True)
@@ -354,3 +558,209 @@ def test_rules_are_shown_in_words():
     assert "<code>#FFAA00</code>" in text
     assert 'Fill <strong class="id-value">gone-sink</strong>' in text  # unknown: the id
     assert "<code>#0080FF</code>" in text and "<code>#102030</code>" in text
+
+
+# --- the web UI: state, timing and time windows ------------------------------------
+
+HALL_ON = {"type": "enable_route", "target_id": "hall"}
+HALL_OFF = {"type": "disable_route", "target_id": "hall"}
+
+
+def _presence(**trigger_fields) -> dict:
+    return {
+        "type": "input_state", "sink_id": "src-1", "input_id": 0,
+        "comparison": "eq", "value": True, **trigger_fields,
+    }
+
+
+def _logged_in_client(rules=()):
+    inputs = InputEventManager(MagicMock(), None)
+    inputs._load_input_states(
+        "src-1",
+        [{"id": 0, "name": "presence", "type": "motion", "value": True},
+         {"id": 1, "name": "ambient", "type": "analog", "value": 12}],
+    )
+    client = _web_client(inputs, rules)
+    assert client.post("/login", data={"username": "admin", "password": "pw"}).status_code == 302
+    page = client.get("/rules").get_data(as_text=True)
+    marker = 'name="csrf-token" content="'
+    start = page.index(marker) + len(marker)
+    client.csrf = {"X-CSRF-Token": page[start : page.index('"', start)]}
+    return client
+
+
+def test_the_new_kinds_of_rule_are_shown_in_words():
+    from ltp_controller.rules import Rule
+
+    written = [
+        {"name": "Presence at night", "trigger": _presence(for_s=1, hold_s=300, stale_s=60),
+         "actions": [HALL_ON], "exit_actions": [HALL_OFF],
+         "during": {"from": "sunset", "to": "sunrise", "to_offset_min": -15}},
+        {"name": "Evening light",
+         "trigger": {"type": "input_state", "sink_id": "src-1", "input_id": 1,
+                     "comparison": "lt", "value": 20, "release": 30},
+         "actions": [HALL_ON], "exit_actions": [HALL_OFF]},
+        {"name": "Touch",
+         "trigger": {"type": "input_change", "sink_id": "src-1", "input_id": 0,
+                     "comparison": "changed_to", "value": True, "cooldown_s": 10.5},
+         "actions": [HALL_ON], "during": {"from": "22:00", "to": "06:00", "days": ["fri", "sat"]}},
+        {"name": "Porch",
+         "trigger": {"type": "time_window", "from": "sunset", "from_offset_min": -20, "to": "23:30"},
+         "actions": [HALL_ON], "exit_actions": [HALL_OFF]},
+        {"name": "Blinds",
+         "trigger": {"type": "schedule", "at": "sunrise", "offset_min": 15, "days": ["sat", "sun"]},
+         "actions": [HALL_ON]},
+        {"name": "Plain time",
+         "trigger": {"type": "schedule", "cron": "5 7 * * *", "jitter_minutes": 5.0},
+         "actions": [HALL_ON]},
+        {"name": "Hand cron", "trigger": {"type": "schedule", "cron": "*/10 * * * mon-fri"},
+         "actions": [HALL_ON]},
+    ]
+    rules = [Rule.from_dict(rule) for rule in written]
+    inputs = InputEventManager(MagicMock(), None)
+    inputs._load_input_states(
+        "src-1", [{"id": 0, "name": "presence", "type": "motion"},
+                  {"id": 1, "name": "ambient", "type": "analog"}],
+    )
+    page = _web_client(inputs, rules).get("/rules").get_data(as_text=True)
+    text = " ".join(page.split())
+    presence = "<strong>presence</strong> (input 0) on <strong>Hall Radar</strong>"
+    for words in (
+        presence + " equals <strong>true</strong> (after 1 s; stays on 300 s; off if unreachable"
+        " for 60 s), during <strong>sunset</strong> to <strong>sunrise</strong> (-15 min)",
+        "is below <strong>20</strong>, until it is above <strong>30</strong>",
+        presence + " changes to <strong>true</strong> (at most every 10.5 s), during"
+        " <strong>22:00</strong> to <strong>06:00</strong> on <strong>fri, sat</strong>",
+        "The time is from <strong>sunset</strong> (-20 min) to <strong>23:30</strong>",
+        "At <strong>sunrise</strong> (+15 min) on <strong>sat, sun</strong>",
+        "At <strong>07:05</strong> daily (up to 5 min later)",  # no longer "±5m jitter"
+        "On cron <code>*/10 * * * mon-fri</code>",  # no longer "At 00:00 daily"
+        '<span class="label">Afterwards:</span> <ul> <li>Disable route',
+        "Location not set: rules that use sunrise or sunset wait for one.",
+    ):
+        assert words in text, words
+    assert text.count('<span class="label">While:</span>') == 3  # the three level rules
+    assert text.count('<span class="label">Afterwards:</span>') == 3
+
+
+def test_the_api_gives_each_rule_its_status_and_the_file_does_not_get_it():
+    client = _logged_in_client()
+    made = client.post(
+        "/api/rules",
+        json={"name": "Presence at night", "trigger": _presence(hold_s=300), "actions": [HALL_ON],
+              "exit_actions": [HALL_OFF], "during": {"from": "sunset", "to": "sunrise"}},
+        headers=client.csrf,
+    )
+    assert made.status_code == 201
+    rule = made.get_json()
+    # The engine in this test is not started, so the rule has no state yet;
+    # it needs the sun, and there is no location.
+    assert rule["status"] == {
+        "needs_location": True, "in_window": None,
+        "state": None, "since": None, "seconds_left": None,
+    }
+    assert rule["exit_actions"] == [HALL_OFF]
+    assert rule["during"] == {"from": "sunset", "to": "sunrise"}
+
+    listed = client.get("/api/rules").get_json()
+    assert [r["status"] for r in listed] == [rule["status"]]
+    assert client.get(f"/api/rules/{rule['id']}").get_json()["status"] == rule["status"]
+    assert "status" not in client.rule_engine.to_config()[0]  # what "Save Config" writes
+
+    edge = client.post(
+        "/api/rules",
+        json={"name": "edge", "actions": [HALL_ON],
+              "trigger": {"type": "input_change", "sink_id": "src-1", "input_id": 0,
+                          "comparison": "changed_to", "value": True}},
+        headers=client.csrf,
+    ).get_json()
+    assert edge["status"] == {}  # a plain edge rule has nothing to report
+
+
+REFUSED_BY_THE_API = [
+    ({"trigger": {"type": "input_state", "sink_id": "src-1", "input_id": 1,
+                  "comparison": "gt", "value": 30, "release": 40}}, "at or below"),
+    ({"trigger": _presence(), "during": {"from": "22:00", "to": "22:00"}}, "the same"),
+    ({"trigger": _presence(), "during": {"from": "dusk", "to": "06:00"}}, "not a time"),
+    ({"trigger": _presence(), "during": {"to": "06:00"}}, "from"),  # no "from" at all
+    ({"trigger": _presence(), "during": "at night"}, "Invalid data"),
+    ({"trigger": _presence(for_s=-1)}, "for_s"),
+    ({"trigger": {"type": "time_window", "from": "18:00", "to": "18:00"}}, "the same"),
+    ({"trigger": {"type": "schedule", "at": "noon"}}, "sunrise or sunset"),
+    ({"trigger": {"type": "schedule", "cron": "0 18 * * *"}, "exit_actions": [HALL_OFF]},
+     "exit_actions apply"),
+]
+
+
+@pytest.mark.parametrize("fields, words", REFUSED_BY_THE_API)
+def test_a_rule_that_cannot_mean_what_it_says_is_a_400(fields, words):
+    client = _logged_in_client()
+    r = client.post(
+        "/api/rules", json={"name": "bad", "actions": [HALL_ON], **fields}, headers=client.csrf
+    )
+    assert r.status_code == 400
+    assert words in r.get_json()["error"]
+    assert client.get("/api/rules").get_json() == []  # and nothing was created
+
+
+def test_an_update_can_add_change_and_remove_the_new_parts():
+    client = _logged_in_client()
+    rule_id = client.post(
+        "/api/rules",
+        json={"name": "Presence", "trigger": _presence(), "actions": [HALL_ON]},
+        headers=client.csrf,
+    ).get_json()["id"]
+
+    def put(**fields):
+        return client.put(f"/api/rules/{rule_id}", json=fields, headers=client.csrf)
+
+    night = {"from": "22:00", "to": "06:00"}
+    r = put(trigger=_presence(hold_s=60), exit_actions=[HALL_OFF], during=night)
+    assert r.status_code == 200
+    assert (r.get_json()["during"], r.get_json()["exit_actions"]) == (night, [HALL_OFF])
+    assert r.get_json()["status"]["in_window"] in (True, False)  # by the real clock
+
+    r = put(name="Renamed")  # what is not mentioned stays
+    assert (r.get_json()["during"], r.get_json()["exit_actions"]) == (night, [HALL_OFF])
+
+    r = put(during={"from": "06:00", "to": "06:00"})  # refused: nothing changes
+    assert r.status_code == 400
+    assert client.get(f"/api/rules/{rule_id}").get_json()["during"] == night
+
+    r = put(during=None, exit_actions=[])  # taken away again
+    body = r.get_json()
+    assert "during" not in body and "exit_actions" not in body
+
+
+def test_a_hand_written_cron_survives_a_load_and_a_save_through_the_api():
+    """The rule form used to show such a rule as "At 00:00 daily" and write
+    its own cron over it. What the form sends back is what it was given."""
+    from ltp_controller.rules import Rule
+
+    written = {"type": "schedule", "cron": "*/10 * * * mon-fri", "jitter_minutes": 2.0}
+    rule = Rule.from_dict({"id": "cron", "name": "Hand cron", "trigger": written,
+                           "actions": [HALL_ON]})
+    client = _logged_in_client([rule])
+    loaded = client.get("/api/rules/cron").get_json()
+    assert loaded["trigger"] == written
+    saved = client.put(
+        "/api/rules/cron",
+        json={"name": loaded["name"], "enabled": loaded["enabled"], "trigger": loaded["trigger"],
+              "actions": loaded["actions"], "exit_actions": [], "during": None},
+        headers=client.csrf,
+    )
+    assert saved.status_code == 200
+    assert client.rule_engine.to_config()[0]["trigger"] == written
+
+
+def test_the_lists_the_form_is_built_from_have_the_new_values():
+    client = _logged_in_client()
+    comparisons = [c["value"] for c in client.get("/api/rules/comparison-ops").get_json()]
+    assert comparisons == ["eq", "ne", "changed_to", "changed_from", "gt", "ge", "lt", "le"]
+    types = [t["type"] for t in client.get("/api/rules/trigger-types").get_json()]
+    assert types == ["input_change", "input_state", "schedule", "time_window"]
+    page = client.get("/rules").get_data(as_text=True)
+    for field in ("triggerForS", "triggerHoldS", "triggerRelease", "triggerCooldownS",
+                  "triggerStaleS", "duringEnabled", "duringFromKind", "windowToKind",
+                  "scheduleKind", "scheduleCron", "exitActionsList"):
+        assert f'id="{field}"' in page, field

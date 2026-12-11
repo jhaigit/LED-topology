@@ -52,9 +52,16 @@ device = the radar source). They are sent only when they change.
 target's distance jumped about (358, 225, 98 cm). Two seconds without a
 report count as nobody there, for the inputs as for the drawing.
 
-Rules compare by equality, so for example: `presence` changes to `true` ->
-enable the hall route; `zone` changes to `near` -> start a sequence;
-`presence` changes to `false` -> disable the route.
+A light that follows presence is one rule in the controller: an "Input
+State" rule on `presence` equals `true`, with the hall route enabled under
+"Actions" and disabled under "When it ends". "Stay on after" keeps the light
+on for that long after the radar stops reporting anyone (on top of the
+radar's own 5 s), "Off if unreachable for" turns it off if this source stops
+answering, and "Only during a time window" limits it to the night, by clock
+times or from sunset to sunrise. `zone` changes to `near` -> start a
+sequence is an "Input Change" rule as before. `distance` can be compared
+with above and below, but it is sent at most twice a second and only on a
+10 cm change, so use `zone` for triggers where it fits.
 
 ## Running it
 

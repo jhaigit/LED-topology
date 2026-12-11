@@ -1,12 +1,14 @@
 """Unit tests for rules dataclasses (Trigger, Action, Rule)."""
 
 import pytest
+import yaml
 
 from ltp_controller.rules import (
     Action,
     ActionType,
     ComparisonOp,
     Rule,
+    TimeWindow,
     Trigger,
     TriggerType,
 )
@@ -262,3 +264,267 @@ class TestRule:
         assert restored.name == rule.name
         assert restored.trigger.cron == "*/10 * * * *"
         assert len(restored.actions) == 2
+
+
+# --- what was added for state, timing and time windows ---------------------------------
+
+# Rule dicts as controller.yaml holds them today, one per trigger type.
+TODAYS_RULES = [
+    {
+        "id": "r-edge",
+        "name": "Button starts the show",
+        "enabled": True,
+        "trigger": {
+            "type": "input_change",
+            "sink_id": "ring",
+            "input_id": 2,
+            "comparison": "changed_to",
+            "value": True,
+        },
+        "actions": [{"type": "start_sequence", "target_id": "show"}],
+        "last_triggered": 1765000000.5,
+        "trigger_count": 7,
+    },
+    {
+        "id": "r-level",
+        "name": "Zone near",
+        "enabled": False,
+        "trigger": {
+            "type": "input_state",
+            "sink_id": "radar",
+            "input_id": 1,
+            "comparison": "eq",
+            "value": "near",
+        },
+        "actions": [
+            {"type": "set_control", "target_id": "strip", "control_id": "brightness", "value": 200}
+        ],
+        "last_triggered": None,
+        "trigger_count": 0,
+    },
+    {
+        "id": "r-cron",
+        "name": "Evening",
+        "enabled": True,
+        "trigger": {
+            "type": "schedule",
+            "cron": "0 18 * * *",
+            "jitter_minutes": 5.0,
+            "days": ["mon", "fri"],
+        },
+        "actions": [{"type": "enable_route", "target_id": "porch"}],
+        "last_triggered": None,
+        "trigger_count": 0,
+    },
+]
+
+
+@pytest.mark.parametrize("saved", TODAYS_RULES, ids=lambda rule: rule["id"])
+def test_a_rule_from_todays_config_loads_and_saves_unchanged(saved):
+    rule = Rule.from_dict(saved)
+    rule.validate()  # nothing that loaded before is refused now
+    assert rule.to_dict() == saved
+    assert list(rule.to_dict()) == list(saved)  # and the keys keep their order
+
+
+def test_the_new_comparisons_and_trigger_type_have_their_values():
+    assert ComparisonOp.GREATER_THAN == "gt"
+    assert ComparisonOp.AT_LEAST == "ge"
+    assert ComparisonOp.LESS_THAN == "lt"
+    assert ComparisonOp.AT_MOST == "le"
+    assert TriggerType.TIME_WINDOW == "time_window"
+
+
+NEW_RULES = [
+    {  # the presence light of the plan
+        "name": "Hall light follows presence at night",
+        "trigger": {
+            "type": "input_state",
+            "sink_id": "radar",
+            "input_id": 0,
+            "comparison": "eq",
+            "value": True,
+            "for_s": 1,
+            "hold_s": 300,
+            "stale_s": 60,
+        },
+        "actions": [{"type": "enable_route", "target_id": "hall"}],
+        "exit_actions": [{"type": "disable_route", "target_id": "hall"}],
+        "during": {"from": "sunset", "to": "sunrise"},
+    },
+    {  # hysteresis
+        "name": "Evening light",
+        "trigger": {
+            "type": "input_state",
+            "sink_id": "sink",
+            "input_id": 1,
+            "comparison": "lt",
+            "value": 20,
+            "release": 30,
+        },
+        "actions": [{"type": "enable_route", "target_id": "porch"}],
+        "exit_actions": [{"type": "disable_route", "target_id": "porch"}],
+    },
+    {  # cooldown, limited to weekday nights
+        "name": "Touch flashes, at most every 10 s",
+        "trigger": {
+            "type": "input_change",
+            "sink_id": "ring",
+            "input_id": 2,
+            "comparison": "gt",
+            "value": 100,
+            "cooldown_s": 10.5,
+        },
+        "actions": [{"type": "start_sequence", "target_id": "flash"}],
+        "during": {"from": "22:00", "to": "06:00", "days": ["mon", "tue", "wed", "thu", "fri"]},
+    },
+    {  # a span of time as one rule
+        "name": "Porch light in the evening",
+        "trigger": {
+            "type": "time_window",
+            "from": "sunset",
+            "to": "23:30",
+            "from_offset_min": -20,
+        },
+        "actions": [{"type": "enable_route", "target_id": "porch"}],
+        "exit_actions": [{"type": "disable_route", "target_id": "porch"}],
+    },
+    {  # a moment tied to the sun
+        "name": "Blinds sequence at sunrise",
+        "trigger": {"type": "schedule", "at": "sunrise", "offset_min": 15, "days": ["sat", "sun"]},
+        "actions": [{"type": "start_sequence", "target_id": "morning"}],
+    },
+]
+
+
+@pytest.mark.parametrize("written", NEW_RULES, ids=lambda rule: rule["name"])
+def test_every_new_field_round_trips(written):
+    rule = Rule.from_dict({"id": "r1", **written})
+    rule.validate()
+    saved = rule.to_dict()
+    for key in ("trigger", "actions", "exit_actions", "during"):
+        assert saved.get(key) == written.get(key)
+    assert Rule.from_dict(saved) == rule
+    # ...and through YAML, where an unquoted clock time would come back a number.
+    assert Rule.from_dict(yaml.safe_load(yaml.dump(saved))) == rule
+
+
+def test_a_number_keeps_the_type_it_was_written_with():
+    data = dict(NEW_RULES[0]["trigger"], for_s=1, hold_s=2.5)
+    saved = Trigger.from_dict(data).to_dict()
+    assert (saved["for_s"], type(saved["for_s"])) == (1, int)
+    assert (saved["hold_s"], type(saved["hold_s"])) == (2.5, float)
+    assert Trigger.from_dict(dict(data, for_s="1.5")).for_s == 1.5  # text from a form
+
+
+def test_what_a_rule_needs_and_is():
+    presence, band, touch, porch, blinds = (
+        Rule.from_dict({"id": "r", **rule}) for rule in NEW_RULES
+    )
+    assert [r.is_level for r in (presence, band, touch, porch, blinds)] == [
+        True,
+        True,
+        False,
+        True,
+        False,
+    ]
+    assert [r.needs_sun() for r in (presence, band, touch, porch, blinds)] == [
+        True,
+        False,
+        False,
+        True,
+        True,
+    ]
+    assert presence.windows() == [TimeWindow("sunset", "sunrise")]
+    assert band.windows() == []
+    assert porch.windows() == [porch.trigger.window]
+
+
+def level_trigger(**fields):
+    base = {"type": "input_state", "sink_id": "s", "input_id": 0, "comparison": "gt", "value": 30}
+    return Trigger.from_dict({**base, **fields})
+
+
+def edge_trigger(**fields):
+    base = {"type": "input_change", "sink_id": "s", "input_id": 0, "comparison": "eq", "value": 1}
+    return Trigger.from_dict({**base, **fields})
+
+
+REFUSED_TRIGGERS = [
+    (level_trigger(release=31), "at or below"),  # gt lets go below its value, not above
+    (level_trigger(comparison="ge", release=30.5), "at or below"),
+    (level_trigger(comparison="lt", release=29), "at or above"),
+    (level_trigger(comparison="le", release=29.9), "at or above"),
+    (level_trigger(comparison="eq", release=5), "gt, ge, lt or le"),
+    (level_trigger(release=True), "release must be a number"),
+    (level_trigger(value="far"), "needs a number"),
+    (level_trigger(value=True), "needs a number"),
+    (level_trigger(for_s=-1), "for_s must be"),
+    (level_trigger(hold_s=float("inf")), "hold_s must be"),
+    (level_trigger(stale_s=-5), "stale_s must be"),
+    (level_trigger(cooldown_s=10), "input_change trigger only"),
+    (edge_trigger(cooldown_s=-1), "cooldown_s must be"),
+    (edge_trigger(for_s=1), "input_state trigger only"),
+    (edge_trigger(hold_s=1), "input_state trigger only"),
+    (edge_trigger(comparison="gt", value=30, release=20), "input_state trigger only"),
+    (edge_trigger(stale_s=30), "input_state trigger only"),
+    (Trigger.from_dict({"type": "schedule", "at": "noon"}), "sunrise or sunset"),
+    (Trigger.from_dict({"type": "schedule", "at": "sunset", "cron": "0 18 * * *"}), "not both"),
+    (Trigger.from_dict({"type": "schedule", "cron": "0 18 * * *", "offset_min": 5}), "applies to"),
+    (Trigger.from_dict({"type": "schedule", "at": "sunset", "offset_min": 900}), "between"),
+    (Trigger(type=TriggerType.TIME_WINDOW), "needs 'from' and 'to'"),
+    (Trigger.from_dict({"type": "time_window", "from": "22:00", "to": "22:00"}), "the same"),
+]
+
+
+@pytest.mark.parametrize("trigger, words", REFUSED_TRIGGERS)
+def test_trigger_validate_refuses(trigger, words):
+    with pytest.raises(ValueError, match=words):
+        trigger.validate()
+
+
+def test_trigger_validate_accepts_the_edges():
+    level_trigger(release=30).validate()  # release equal to the value: no band, allowed
+    level_trigger(comparison="lt", release=30).validate()
+    level_trigger(for_s=0, hold_s=0).validate()
+    edge_trigger(comparison="gt", value=100, cooldown_s=10).validate()
+    Trigger.from_dict({"type": "schedule", "cron": ""}).validate()  # as today: it never fires
+    Trigger.from_dict({"type": "schedule", "at": "sunset", "offset_min": -720}).validate()
+
+
+def rule_with(trigger: Trigger, **fields) -> Rule:
+    return Rule.create("r", trigger, [Action(ActionType.ENABLE_ROUTE, "a")], **fields)
+
+
+EXIT = [Action(ActionType.DISABLE_ROUTE, "a")]
+NIGHT = TimeWindow("22:00", "06:00")
+CRON = Trigger(type=TriggerType.SCHEDULE, cron="0 18 * * *")
+EVENING = Trigger(type=TriggerType.TIME_WINDOW, window=TimeWindow("18:00", "23:30"))
+
+
+def test_rule_validate_refuses_fields_on_the_wrong_kind_of_rule():
+    with pytest.raises(ValueError, match="exit_actions apply"):
+        rule_with(edge_trigger(), exit_actions=EXIT).validate()
+    with pytest.raises(ValueError, match="exit_actions apply"):
+        rule_with(CRON, exit_actions=EXIT).validate()
+    with pytest.raises(ValueError, match="'during' applies"):
+        rule_with(CRON, during=NIGHT).validate()
+    with pytest.raises(ValueError, match="'during' applies"):
+        rule_with(EVENING, during=NIGHT).validate()
+    with pytest.raises(ValueError, match="the same"):
+        rule_with(edge_trigger(), during=TimeWindow("22:00", "22:00")).validate()
+    with pytest.raises(ValueError, match="at or below"):
+        rule_with(level_trigger(release=40)).validate()  # the trigger is checked too
+
+
+def test_rule_validate_accepts_each_kind_with_what_belongs_to_it():
+    rule_with(level_trigger(), exit_actions=EXIT, during=NIGHT).validate()
+    rule_with(edge_trigger(), during=NIGHT).validate()
+    rule_with(EVENING, exit_actions=EXIT).validate()
+    rule_with(CRON).validate()
+
+
+def test_a_field_on_the_wrong_trigger_type_is_still_written():
+    # validate() refuses it; a save must not quietly make the rule valid.
+    assert edge_trigger(for_s=3).to_dict()["for_s"] == 3
+    assert level_trigger(cooldown_s=4).to_dict()["cooldown_s"] == 4

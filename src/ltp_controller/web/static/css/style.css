@@ -49,6 +49,10 @@ body {
     background: var(--bg-secondary);
     padding: 1rem 2rem;
     display: flex;
+    /* Wraps when the links and buttons do not fit in one row (an admin
+       has one link more, Settings), instead of running off the page. */
+    flex-wrap: wrap;
+    row-gap: 0.5rem;
     align-items: center;
     border-bottom: 1px solid var(--border);
 }
@@ -63,6 +67,7 @@ body {
 .navbar-nav {
     list-style: none;
     display: flex;
+    flex-wrap: wrap;
     margin-left: 3rem;
     gap: 1rem;
 }
@@ -73,6 +78,8 @@ body {
     padding: 0.5rem 1rem;
     border-radius: 4px;
     transition: all 0.2s;
+    white-space: nowrap;
+    display: inline-block;
 }
 
 .navbar-nav a:hover,
