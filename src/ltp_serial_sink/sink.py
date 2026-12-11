@@ -47,6 +47,13 @@ logger = logging.getLogger(__name__)
 DEVICE_NAME_CONTROL_ID = "device_name"
 DEVICE_NAME_MAXLEN = 15  # bytes; matches DEVICE_NAME_MAXLEN in the sketches
 
+# The device control that switches pixel input on: ltp_stream_serial on a
+# Teensy 4.0 takes pixels only with it on. The sink switches it on when a
+# stream is set up and back off when the last stream stops (owner,
+# 2026-12-11: "yes, switch back off when the route stops"). Never saved to
+# the device's EEPROM: a power cycle brings back the stored mode.
+FRAME_BUFFER_CONTROL = "frame_buffer"
+
 
 class SerialSinkConfig(BaseModel):
     """Configuration for serial LTP sink using v2 protocol."""
@@ -113,6 +120,10 @@ class SerialSink:
         self._control_server: ControlServer | None = None
         self._data_receiver: DataReceiver | None = None
         self._stream_manager = StreamManager()
+        # The sink switched FRAME_BUFFER_CONTROL on for the streams it has,
+        # and is to switch it off after them. False when it was on already,
+        # or when someone set it by hand since.
+        self._pixel_input_switched_on = False
 
         # Layer 2 device-auth guard (inert unless a PSK is configured).
         from libltp.deviceauth import DeviceAuthGuard
@@ -355,6 +366,7 @@ class SerialSink:
         """Handle device reset detection - refresh controls from device."""
         logger.info("Device reset detected, refreshing controls")
         self._setup_device_controls()
+        self._restore_pixel_input()
 
     def _handle_input_event(
         self,
@@ -493,17 +505,27 @@ class SerialSink:
             refresh()
 
         # A pattern-only device (ltp_stream_serial firmware) shows its own
-        # patterns and drops pixel data: refuse the stream rather than accept
-        # frames that would go nowhere.
+        # patterns and drops pixel data. One that can be switched to take
+        # pixels is switched; otherwise the stream is refused rather than
+        # frames accepted that would go nowhere.
         if self._renderer is not None and not getattr(self._renderer, "accepts_pixels", True):
-            logger.warning("Stream setup refused: the device generates its own patterns")
-            return Message(
-                MessageType.STREAM_SETUP_RESPONSE,
-                message.seq,
-                status="error",
-                error="NOT_SUPPORTED",
-                message="This device generates its own patterns and does not accept a pixel stream",
-            )
+            switchable = self._frame_buffer_control_id() is not None
+            if not (switchable and self._switch_pixel_input_on()):
+                if switchable:
+                    reason = (f"The device refused to switch {FRAME_BUFFER_CONTROL} on, which it "
+                              "needs to accept a pixel stream (ltp_stream_serial: WS2812 and at "
+                              "most 256 LEDs)")
+                else:
+                    reason = ("This device generates its own patterns and does not accept a "
+                              "pixel stream")
+                logger.warning(f"Stream setup refused: {reason}")
+                return Message(
+                    MessageType.STREAM_SETUP_RESPONSE,
+                    message.seq,
+                    status="error",
+                    error="NOT_SUPPORTED",
+                    message=reason,
+                )
 
         if self._data_receiver is None:
             logger.warning("Data receiver not initialized")
@@ -538,6 +560,8 @@ class SerialSink:
             if self._renderer:
                 self._renderer.clear()
             logger.info(f"Stopped stream: {stream_id}, renderer cleared")
+            if not self._stream_manager.active_streams:
+                self._switch_pixel_input_back()
         elif action == StreamAction.PAUSE:
             logger.info(f"Paused stream: {stream_id}")
 
@@ -561,6 +585,11 @@ class SerialSink:
         errors = {}
 
         for control_id, value in values.items():
+            if control_id == FRAME_BUFFER_CONTROL:
+                # Set by hand: from now on it is the owner's, and stays as
+                # they leave it when the streams stop.
+                self._pixel_input_switched_on = False
+
             if control_id == DEVICE_NAME_CONTROL_ID and self._renderer is not None:
                 new_name = self._set_device_name(value)
                 if new_name is None:
@@ -656,6 +685,81 @@ class SerialSink:
 
         status = "ok" if not errors else "partial"
         return control_set_response(message.seq, status, applied, errors or None)
+
+    # --- pixel input on a device that can switch it -------------------------
+
+    def _frame_buffer_control_id(self) -> int | None:
+        """The device's id for FRAME_BUFFER_CONTROL, or None if it has none."""
+        if self._renderer is None:
+            return None
+        for ctrl_id, ctrl in self._renderer.controls.items():
+            if ctrl.name == FRAME_BUFFER_CONTROL:
+                return ctrl_id
+        return None
+
+    def _set_frame_buffer(self, on: bool) -> bool:
+        """Set FRAME_BUFFER_CONTROL on the device, then ask the device again
+        whether it takes pixels. False if it has no such control or did not
+        take the value."""
+        ctrl_id = self._frame_buffer_control_id()
+        if ctrl_id is None or not self._renderer.set_control(ctrl_id, 1 if on else 0):
+            return False
+        refresh = getattr(self._renderer, "refresh_device_info", None)
+        if refresh is not None:
+            refresh()
+        # What the Sinks page shows, and anyone listening for changes.
+        if self._controls.get(FRAME_BUFFER_CONTROL) is not None:
+            self._controls.set_value(FRAME_BUFFER_CONTROL, on)
+        self._broadcast_controls({FRAME_BUFFER_CONTROL: on})
+        return True
+
+    def _switch_pixel_input_on(self) -> bool:
+        """Switch FRAME_BUFFER_CONTROL on for a stream. True if the device
+        now takes pixels."""
+        if not self._set_frame_buffer(True) or not self._renderer.accepts_pixels:
+            return False
+        self._pixel_input_switched_on = True
+        logger.info(f"Switched {FRAME_BUFFER_CONTROL} on for the stream")
+        return True
+
+    def _switch_pixel_input_back(self) -> None:
+        """The streams have stopped: switch FRAME_BUFFER_CONTROL off again if
+        this sink switched it on, so the device goes back to its patterns."""
+        if not self._pixel_input_switched_on:
+            return
+        self._pixel_input_switched_on = False
+        if self._set_frame_buffer(False):
+            logger.info(f"Switched {FRAME_BUFFER_CONTROL} off: the streams have stopped")
+        else:
+            logger.warning(f"Could not switch {FRAME_BUFFER_CONTROL} off after the streams")
+
+    def _restore_pixel_input(self) -> None:
+        """The device restarted or was connected again, and comes up in the
+        mode it has stored. If a stream this sink switched it on for is still
+        running, switch it on again, or the stream's frames would be dropped."""
+        if (
+            not self._pixel_input_switched_on
+            or not self._stream_manager.active_streams
+            or self._renderer is None
+            or self._renderer.accepts_pixels
+        ):
+            return
+        if self._set_frame_buffer(True) and self._renderer.accepts_pixels:
+            logger.info(f"Switched {FRAME_BUFFER_CONTROL} on again after the device restarted")
+        else:
+            logger.warning(f"Could not switch {FRAME_BUFFER_CONTROL} on again after the device "
+                           "restarted: the stream's frames are dropped until it is set up again")
+
+    def _broadcast_controls(self, values: dict[str, Any]) -> None:
+        """Tell connected controllers that control values changed. Safe from
+        any thread; nothing to do before the sink has started."""
+        if self._control_server is None or self._loop is None or self._loop.is_closed():
+            return
+        from libltp import control_changed
+
+        asyncio.run_coroutine_threadsafe(
+            self._control_server.broadcast(control_changed(values)), self._loop
+        )
 
     def _set_device_name(self, value: Any) -> str | None:
         """Persist a new instance name on the device and propagate it.
@@ -891,6 +995,7 @@ class SerialSink:
                     # Update config from device on connect/reconnect
                     self._update_from_device()
                     self._setup_device_controls()
+                    self._restore_pixel_input()
                     was_connected = True
                     await self._broadcast_serial_state(True)
 
@@ -1100,6 +1205,8 @@ class SerialSink:
         )
 
         if self._renderer:
+            # Leave the device as it was before this sink's streams.
+            self._switch_pixel_input_back()
             self._renderer.close()
 
         if self._advertiser:

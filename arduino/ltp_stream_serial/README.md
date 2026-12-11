@@ -388,8 +388,10 @@ with its controls on the Sinks page.
 Nothing, unless it is a Teensy 4.0 with `frame_buffer` on (next section). The
 firmware sets the `CAPS_NO_PIXEL_INPUT` capability; pixel commands and SHOW
 are read and dropped without a reply (NAK `ERR_NOT_SUPPORTED` if the packet
-asked for an ACK). `ltp-serial-sink` sees the capability, refuses stream
-setup for the device and sends it no frames.
+asked for an ACK). `ltp-serial-sink` sees the capability and sends it no
+frames. On a Teensy 4.0 it switches `frame_buffer` on when a route to the
+device starts, and off again when the route stops (next section); on the
+other boards it refuses the route.
 
 `GET_PIXELS` does work: a pattern is a function of position and time, so the
 firmware recalculates the requested pixels of the current frame.
@@ -434,12 +436,26 @@ With it on:
   `SHOW` is answered with `FRAME_ACK`.
 - **A pattern takes them back** when `local_mode` is set, to anything, and
   when `frame_buffer` is switched.
-- **`ltp-serial-sink` can stream to it.** The `CAPS_NO_PIXEL_INPUT`
-  capability is cleared while `frame_buffer` is on. The sink asks the device
-  for its capabilities again whenever a stream is set up, so it need not be
-  restarted after a switch: a route made afterwards connects, and one that
-  was refused before connects when the controller next retries it (2 to 30
-  seconds). The CLI connects afresh for every command.
+- **`ltp-serial-sink` can stream to it, and switches it on to do so**
+  (since 2026-12-11; the owner: "yes, switch back off when the route
+  stops"). The `CAPS_NO_PIXEL_INPUT` capability is cleared while
+  `frame_buffer` is on. When a route to the device starts and
+  `frame_buffer` is off, the sink switches it on, and when the last of its
+  routes stops it switches it off again, so the panel goes back to its
+  pattern. It is never saved: a power cycle brings back the stored mode.
+  Tested against a stand-in for the device (`tests/test_sink/`), and on the
+  board with the 16 x 16 panel (owner, 2026-12-11: "works").
+  - Switched on by hand before the route, or set by hand while it runs, it
+    is left as it is when the route stops.
+  - If the device restarts during the route it comes up in its stored mode;
+    the sink switches it on again.
+  - If the device refuses (more than 256 LEDs, or not WS2812), the route is
+    refused, with that reason in the sink's log.
+  - A route that ends without the controller saying so (the controller
+    stops, or the network goes) leaves it on, as the sink still counts the
+    stream as running; stopping the sink switches it off.
+
+  The CLI connects afresh for every command and switches nothing.
 - **What does not fit is refused**, not cut down: `num_pixels` above 256 or
   an `led_type` other than WS2812 while it is on, and switching it on while
   either is set. A `PIXEL_FRAME` too long for the buffer gets NAK
@@ -559,8 +575,18 @@ same day: "The first test failed because the power supply GND was
 disconnected." This driver (`ws2812_teensy4.h`) is the same file in both
 builds.
 
-Not measured on the board: the bit timing, the `load` figures, anything
-beyond 256 LEDs.
+**`load` on the board (2026-12-11).** Read off the status display, 16 x 16
+panel, WS2812, `frame_buffer` off, Fireworks: 1 to 5 % with the factory
+settings (`count` 2), 8 to 12 % with `count` 8 (the owner; `intensity` and
+`scale` were not noted). The emulator's worst frame for Fireworks on the
+matrix, at `count` 8, `intensity` 255 and `scale` 8, is 23 % counted at 2
+cycles per instruction, so the board spends about one cycle per
+instruction, or the readings missed the worst frames: the display shows
+the last frame's figure every 250 ms, and Fireworks changes a lot from frame
+to frame. Either way the heaviest pattern uses an eighth of the time it has.
+
+Not measured on the board: the bit timing, the `load` of the other
+patterns, anything beyond 256 LEDs.
 
 What had been checked without a board:
 

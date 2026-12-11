@@ -226,3 +226,185 @@ class TestSink:
         sink = SerialSink(SerialSinkConfig(name="Sink", port="/dev/fake", pixels=8))
         sink._renderer = None
         assert sink._handle_stream_setup(Message(MessageType.STREAM_SETUP, 11)).data["status"] == "ok"
+
+
+# --- switching pixel input on for a stream --------------------------------------
+#
+# The owner, 2026-12-11, on a route refused while frame_buffer was off: "Was
+# it not to autoswitch to buffer?" - and then: "yes, switch back off when the
+# route stops". The sink switches frame_buffer on at stream setup and off
+# again when the last stream stops, but only if it was the one that switched
+# it on.
+
+FRAME_BUFFER_ID = 24  # FXC_ID_FRAME_BUFFER in ltp_fx_controls.h
+
+
+class FrameBufferDevice(FakeRenderer):
+    """ltp_stream_serial on a Teensy 4.0 as the sink sees it through its
+    renderer: a frame_buffer control, and pixel input only while it is on."""
+
+    def __init__(self, on=False, refuses=False):
+        super().__init__(accepts_pixels=on)
+        from ltp_serial_sink.v2_renderer import DeviceControl
+
+        self.controls = {FRAME_BUFFER_ID: DeviceControl(
+            id=FRAME_BUFFER_ID, name="frame_buffer", control_type="bool")}
+        self.on = on
+        self.refuses = refuses   # the firmware's answer to "on": NAK (too many LEDs, not WS2812)
+        self.sets = []           # values the sink set, in order
+        self.closed = False
+
+    def get_control(self, ctrl_id):
+        return int(self.on) if ctrl_id == FRAME_BUFFER_ID else None
+
+    def set_control(self, ctrl_id, value):
+        assert ctrl_id == FRAME_BUFFER_ID
+        if value and self.refuses:
+            return False
+        self.sets.append(value)
+        self.on = bool(value)
+        return True
+
+    def refresh_device_info(self):
+        self.accepts_pixels = self.on
+        return True
+
+    def restart(self):
+        """Power cycle: it comes up with the stored mode, off."""
+        self.on = False
+        self.accepts_pixels = False
+
+    def clear(self):
+        pass
+
+    def close(self):
+        self.closed = True
+
+
+def _setup(sink, seq=1):
+    return sink._handle_stream_setup(Message(MessageType.STREAM_SETUP, seq)).data
+
+
+def _stop(sink, stream_id, seq=2):
+    return sink._handle_stream_control(Message(
+        MessageType.STREAM_CONTROL, seq, stream_id=stream_id, action="stop")).data
+
+
+class TestFrameBufferSwitching:
+    def test_stream_setup_switches_it_on(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        reply = _setup(sink)
+        assert reply["status"] == "ok"
+        assert device.sets == [1] and device.accepts_pixels
+        assert sink._controls.get_value("frame_buffer") is True  # the Sinks page shows it
+
+    def test_the_last_stream_stopping_switches_it_back_off(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        stream = _setup(sink)["stream_id"]
+        _stop(sink, stream)
+        assert device.sets == [1, 0]
+        assert not device.accepts_pixels
+        assert sink._controls.get_value("frame_buffer") is False
+
+    def test_it_stays_on_while_another_stream_runs(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        first = _setup(sink, 1)["stream_id"]
+        second = _setup(sink, 2)["stream_id"]
+        assert device.sets == [1], "switched once"
+        _stop(sink, first, 3)
+        assert device.on
+        _stop(sink, second, 4)
+        assert device.sets == [1, 0]
+
+    def test_on_already_is_left_on(self):
+        # Switched on by hand before the route: the owner's setting stands.
+        device = FrameBufferDevice(on=True)
+        sink = _sink(True, device)
+        stream = _setup(sink)["stream_id"]
+        _stop(sink, stream)
+        assert device.sets == [] and device.on
+
+    def test_a_refusal_refuses_the_stream_and_says_why(self):
+        device = FrameBufferDevice(on=False, refuses=True)
+        sink = _sink(False, device)
+        reply = _setup(sink)
+        assert reply["status"] == "error"
+        assert reply["error"] == "NOT_SUPPORTED"
+        assert "frame_buffer" in reply["message"]
+        assert not sink._pixel_input_switched_on
+        assert not sink._stream_manager.active_streams
+
+    def test_set_by_hand_during_the_stream_is_left_alone(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        stream = _setup(sink)["stream_id"]
+        sink._handle_control_set(Message(MessageType.CONTROL_SET, 5, values={"frame_buffer": True}))
+        _stop(sink, stream)
+        assert device.on, "the owner set it, so the owner switches it off"
+
+    def test_a_device_restart_during_the_stream_switches_it_on_again(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        stream = _setup(sink)["stream_id"]
+        device.restart()
+        sink._on_device_reset()
+        assert device.on and device.accepts_pixels
+        _stop(sink, stream)
+        assert not device.on
+
+    def test_a_restart_after_the_streams_changes_nothing(self):
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        _stop(sink, _setup(sink)["stream_id"])
+        device.restart()
+        sink._on_device_reset()
+        assert device.sets == [1, 0]
+
+    def test_stopping_the_sink_switches_it_back_off(self):
+        import asyncio
+
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        _setup(sink)
+        sink._running = True
+        asyncio.run(sink.stop())
+        assert device.sets == [1, 0] and device.closed
+
+    def test_a_device_without_the_control_is_refused_as_before(self):
+        device = FakeRenderer(accepts_pixels=False)
+        reply = _setup(_sink(False, device))
+        assert reply["status"] == "error"
+        assert "generates its own patterns" in reply["message"]
+
+
+class TestRefusalKeepsTheLink:
+    """A NAK is an answer: the device is there and the link works."""
+
+    def _renderer(self, error):
+        from ltp_serial_sink.v2_renderer import DeviceControl
+
+        class Device(FakeDevice):
+            def set_control(self, ctrl_id, value, ctrl_type):
+                raise error
+
+        renderer = _renderer(ORDINARY)
+        renderer._device = Device()
+        renderer._controls = {FRAME_BUFFER_ID: DeviceControl(
+            id=FRAME_BUFFER_ID, name="frame_buffer", control_type="bool")}
+        return renderer
+
+    def test_a_refused_value_keeps_the_device_open(self):
+        from ltp_serial_cli.exceptions import LtpDeviceError
+
+        renderer = self._renderer(LtpDeviceError(0x04, 0x41))
+        assert not renderer.set_control(FRAME_BUFFER_ID, 1)
+        assert renderer.is_connected() and not renderer._device.closed
+
+    def test_no_answer_still_drops_the_device(self):
+        renderer = self._renderer(LtpTimeoutError("no answer"))
+        device = renderer._device
+        assert not renderer.set_control(FRAME_BUFFER_ID, 1)
+        assert device.closed and not renderer.is_connected()

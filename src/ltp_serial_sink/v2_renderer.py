@@ -26,6 +26,7 @@ from ltp_serial_cli import (
     StripInfo,
     BuildInfo,
     LtpError,
+    LtpDeviceError,
     LtpConnectionError,
     LtpTimeoutError,
 )
@@ -485,6 +486,13 @@ class V2Renderer:
             ctrl_type_code = self._get_control_type_code(ctrl.control_type if ctrl else "uint8")
             self._device.set_control(control_id, value, ctrl_type_code)
             return True
+        except LtpDeviceError as e:
+            # The device answered, with a refusal (a value it does not take
+            # in its present state): the link is fine and stays open.
+            ctrl = self._controls.get(control_id)
+            ctrl_name = ctrl.name if ctrl else f"id={control_id}"
+            logger.warning(f"Device refused {ctrl_name} = {value!r}: {e}")
+            return False
         except LtpError as e:
             ctrl = self._controls.get(control_id)
             ctrl_name = ctrl.name if ctrl else f"id={control_id}"

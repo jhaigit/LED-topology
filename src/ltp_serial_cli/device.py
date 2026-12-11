@@ -851,6 +851,10 @@ class LtpDevice:
         Called when the device sends an unsolicited HELLO packet, which
         indicates the device has reset/restarted. This allows the host
         to refresh control values and other state.
+
+        The callback runs on a thread of its own, not on the reader thread,
+        so it may talk to the device: the answers it waits for are read by
+        the reader thread.
         """
         self._reset_callback = callback
 
@@ -904,6 +908,13 @@ class LtpDevice:
 
         print(f"RX << {cmd_name}{flags_str} [{len(packet.payload)}] {payload_hex}", file=self._debug_file)
 
+    @staticmethod
+    def _run_reset_callback(callback: ResetCallback) -> None:
+        try:
+            callback()
+        except Exception as e:
+            logger.warning(f"Reset callback error: {e}")
+
     def _reader_loop(self):
         """Background thread for reading responses."""
         while not self._stop_reader.is_set():
@@ -929,11 +940,16 @@ class LtpDevice:
         if packet.cmd == CMD_HELLO and self._connected_once:
             # Device has reset - update info and notify callback
             self._info = self._parse_hello(packet)
-            if self._reset_callback:
-                try:
-                    self._reset_callback()
-                except Exception:
-                    pass  # Don't let callback errors crash the reader thread
+            callback = self._reset_callback
+            if callback:
+                # Not here: a callback that asks the device something (the
+                # serial sink re-reads its controls) would wait for an answer
+                # only this thread can read, time out, and carry on with what
+                # it got instead.
+                threading.Thread(
+                    target=self._run_reset_callback, args=(callback,),
+                    name="ltp-device-reset", daemon=True,
+                ).start()
             return
 
         # Handle async events
