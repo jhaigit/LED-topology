@@ -684,9 +684,11 @@ have this limit.
 - The controller's test suite: 695 passed (270 before the work began; 629
   before the start-up tests of §11.7). All tests outside
   `tests/test_media_source` and `tests/test_firmware`: 1143 passed. Those
-  two folders were not run: the first does not import
+  two folders were not run for this work: the first does not import
   in the scratch environment (a dependency of `ltp_media_source` is
-  missing there), the second needs the firmware toolchains.
+  missing there); the second I left out on the assumption that the
+  firmware toolchains were missing. They are not: run later the same day,
+  that folder passed too.
 - `sun.py` against 26 sunrise and sunset times published by the US Naval
   Observatory (five places, three dates, the table in `test_sun.py`):
   worst difference 0.51 min against values rounded to the minute. Against
