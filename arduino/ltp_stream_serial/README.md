@@ -452,8 +452,12 @@ With it on:
   - If the device refuses (more than 256 LEDs, or not WS2812), the route is
     refused, with that reason in the sink's log.
   - A route that ends without the controller saying so (the controller
-    stops, or the network goes) leaves it on, as the sink still counts the
-    stream as running; stopping the sink switches it off.
+    stops, or the network goes) lapses: once its connection is closed and no
+    pixel data has come for 30 s, the sink switches it off (since
+    2026-12-15; before, it stayed on). If data comes after all, the sink
+    switches it on again.
+  - Of two routes that share the sink, each is stopped by itself, so the
+    last one to end switches it off.
 
   The CLI connects afresh for every command and switches nothing.
 - **What does not fit is refused**, not cut down: `num_pixels` above 256 or

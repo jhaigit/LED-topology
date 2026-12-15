@@ -731,6 +731,15 @@ function updateSinkStatus() {
                 if (card) {
                     card.classList.toggle('online', sink.online);
                     card.classList.toggle('offline', !sink.online);
+                    // The sink can switch a control by itself (frame_buffer
+                    // for a route). Leave alone the box just being used.
+                    const values = sink.control_values || {};
+                    card.querySelectorAll('.control-row input[type="checkbox"]').forEach(box => {
+                        const id = box.closest('.control-row').dataset.controlId;
+                        if (id in values && box !== document.activeElement) {
+                            box.checked = Boolean(values[id]);
+                        }
+                    });
                 }
             });
         })

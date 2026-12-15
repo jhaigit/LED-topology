@@ -7,6 +7,8 @@ import asyncio
 import logging
 import sys
 import threading
+import time
+from types import SimpleNamespace
 from typing import Any, Callable, TextIO
 from uuid import UUID, uuid4
 
@@ -36,7 +38,7 @@ from libltp import (
     stream_setup_response,
 )
 from libltp.types import StreamAction
-from libltp.transport import ControlServer, DataReceiver, StreamManager
+from libltp.transport import ControlServer, DataReceiver, StreamManager, enable_keepalive
 
 from ltp_serial_sink.v2_renderer import V2Renderer, V2RendererConfig
 
@@ -53,6 +55,17 @@ DEVICE_NAME_MAXLEN = 15  # bytes; matches DEVICE_NAME_MAXLEN in the sketches
 # 2026-12-11: "yes, switch back off when the route stops"). Never saved to
 # the device's EEPROM: a power cycle brings back the stored mode.
 FRAME_BUFFER_CONTROL = "frame_buffer"
+
+# Capability "stream_stop": a STOP ends only the stream it names, so the
+# controller sends it even while another route uses this sink. Without it the
+# controller holds the STOP back, as some sinks go dark on any STOP.
+STREAM_STOP_SINGLE = "single"
+
+# A stream whose controller has gone (its connection is closed) lapses when no
+# pixel data has come for this long. Not at once: the controller reconnects
+# after a hiccup with its routes still running.
+ORPHAN_STREAM_TIMEOUT_S = 30.0
+_GONE = SimpleNamespace(is_closed=True)  # stands for a connection that is gone
 
 
 class SerialSinkConfig(BaseModel):
@@ -124,6 +137,13 @@ class SerialSink:
         # and is to switch it off after them. False when it was on already,
         # or when someone set it by hand since.
         self._pixel_input_switched_on = False
+        # The control connection each stream was set up on, when that was
+        # first seen closed, and the streams that lapsed because of it.
+        self._stream_conns: dict[str, Any] = {}
+        self._orphaned_since: dict[str, float] = {}
+        self._lapsed_streams: set[str] = set()
+        self._lapse_switched_off = False  # lapsing switched FRAME_BUFFER_CONTROL off
+        self._last_data_time = 0.0  # time.monotonic()
 
         # Layer 2 device-auth guard (inert unless a PSK is configured).
         from libltp.deviceauth import DeviceAuthGuard
@@ -367,6 +387,7 @@ class SerialSink:
         logger.info("Device reset detected, refreshing controls")
         self._setup_device_controls()
         self._restore_pixel_input()
+        self._broadcast_controls(self._controls.get_values())
 
     def _handle_input_event(
         self,
@@ -416,7 +437,7 @@ class SerialSink:
         if message.type == MessageType.CAPABILITY_REQUEST:
             return self._handle_capability_request(message)
         elif message.type == MessageType.STREAM_SETUP:
-            return self._handle_stream_setup(message)
+            return self._handle_stream_setup(message, conn)
         elif message.type == MessageType.STREAM_CONTROL:
             return self._handle_stream_control(message)
         elif message.type == MessageType.CONTROL_GET:
@@ -451,6 +472,7 @@ class SerialSink:
             "protocol_version": "0.1",
             "controls": self._controls.to_list(),
             "auth": self._auth_guard.auth_info(),
+            "stream_stop": STREAM_STOP_SINGLE,
             "backend": {
                 "type": "serial_v2" if not self.config.no_serial else "no_serial",
                 "port": self.config.port,
@@ -493,7 +515,7 @@ class SerialSink:
 
         return capability_response(message.seq, device_info)
 
-    def _handle_stream_setup(self, message: Message) -> Message:
+    def _handle_stream_setup(self, message: Message, conn: Any = None) -> Message:
         """Handle stream setup request."""
         # Whether the device takes pixels was read when it was connected, and
         # a device can change its mind since (the frame_buffer control of
@@ -536,6 +558,8 @@ class SerialSink:
             color_format=self.config.color_format,
         )
         self._stream_manager.start_stream(stream_id)
+        if conn is not None:
+            self._stream_conns[stream_id] = conn
 
         return stream_setup_response(
             message.seq,
@@ -557,6 +581,9 @@ class SerialSink:
         elif action == StreamAction.STOP:
             logger.info(f"Processing STOP for stream {stream_id}")
             self._stream_manager.stop_stream(stream_id)
+            self._stream_conns.pop(stream_id, None)
+            self._orphaned_since.pop(stream_id, None)
+            self._lapsed_streams.discard(stream_id)
             if self._renderer:
                 self._renderer.clear()
             logger.info(f"Stopped stream: {stream_id}, renderer cleared")
@@ -733,6 +760,44 @@ class SerialSink:
         else:
             logger.warning(f"Could not switch {FRAME_BUFFER_CONTROL} off after the streams")
 
+    def _lapse_orphaned_streams(self, now: float) -> None:
+        """Stop the streams whose controller went away without stopping them
+        (it was restarted, or the network went). now: time.monotonic()."""
+        lapsed = []
+        for stream_id, conn in self._stream_conns.items():
+            if not conn.is_closed:
+                continue
+            since = self._orphaned_since.setdefault(stream_id, now)
+            if now - max(since, self._last_data_time) >= ORPHAN_STREAM_TIMEOUT_S:
+                lapsed.append(stream_id)
+        if not lapsed:
+            return
+
+        for stream_id in lapsed:
+            logger.info(f"Stream {stream_id} lapsed: its controller is gone and no data comes")
+            self._stream_manager.stop_stream(stream_id)
+            del self._stream_conns[stream_id]
+            del self._orphaned_since[stream_id]
+            self._lapsed_streams.add(stream_id)
+        if not self._stream_manager.active_streams:
+            self._lapse_switched_off = self._pixel_input_switched_on
+            self._switch_pixel_input_back()
+
+    def _resume_lapsed_streams(self) -> None:
+        """Data comes again after all streams had lapsed: the route was still
+        there, with a source that had nothing to send. The streams stay
+        without a connection, so they lapse again when the data ends."""
+        now = time.monotonic()
+        for stream_id in self._lapsed_streams:
+            logger.info(f"Stream {stream_id} resumed: data comes again")
+            self._stream_manager.start_stream(stream_id)
+            self._stream_conns[stream_id] = _GONE
+            self._orphaned_since[stream_id] = now
+        self._lapsed_streams.clear()
+        if self._lapse_switched_off:
+            self._lapse_switched_off = False
+            self._switch_pixel_input_on()
+
     def _restore_pixel_input(self) -> None:
         """The device restarted or was connected again, and comes up in the
         mode it has stored. If a stream this sink switched it on for is still
@@ -830,7 +895,11 @@ class SerialSink:
         from libltp import scale_buffer
         from libltp.types import MAX_CHUNK_PIXELS
 
+        self._last_data_time = time.monotonic()
+
         # Only process data if there's an active stream
+        if not self._stream_manager.active_streams and self._lapsed_streams:
+            self._resume_lapsed_streams()
         if not self._stream_manager.active_streams:
             logger.debug("Ignoring data packet - no active streams")
             return
@@ -996,6 +1065,7 @@ class SerialSink:
                     self._update_from_device()
                     self._setup_device_controls()
                     self._restore_pixel_input()
+                    self._broadcast_controls(self._controls.get_values())
                     was_connected = True
                     await self._broadcast_serial_state(True)
 
@@ -1010,9 +1080,8 @@ class SerialSink:
             await asyncio.sleep(1.0)
 
     async def _stats_monitor(self) -> None:
-        """Periodically log data packet statistics."""
-        import time
-
+        """Periodically log data packet statistics, and let streams lapse
+        whose controller is gone."""
         self._last_stats_time = time.time()
         self._last_stats_packets = 0
         self._last_stats_bytes = 0
@@ -1020,6 +1089,11 @@ class SerialSink:
 
         while self._running:
             await asyncio.sleep(stats_interval)
+
+            try:
+                self._lapse_orphaned_streams(time.monotonic())
+            except Exception as e:
+                logger.error(f"Checking for orphaned streams failed: {e}")
 
             now = time.time()
             elapsed = now - self._last_stats_time
@@ -1118,6 +1192,11 @@ class SerialSink:
         # Start control server
         self._control_server = ControlServer(
             port=self.config.control_port, handler=self._handle_message
+        )
+        # A controller that vanishes without closing its connection is noticed
+        # by keep-alive; its streams can then lapse.
+        self._control_server.on_connect(
+            lambda conn: enable_keepalive(conn.writer.get_extra_info("socket"))
         )
         await self._control_server.start()
 

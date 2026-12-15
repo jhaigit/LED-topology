@@ -1252,6 +1252,12 @@ class RoutingEngine:
                 return True
         return False
 
+    def _sink_stops_single_streams(self, sink_id: str) -> bool:
+        """Whether a STOP ends only the stream it names on this sink. Others
+        go dark on any STOP (see STREAM_STOP_SINGLE in ltp_serial_sink)."""
+        sink = self.controller.get_sink(sink_id)
+        return bool(sink and (sink.capabilities or {}).get("stream_stop") == "single")
+
     async def _cleanup_route(self, route: Route) -> None:
         """Clean up route resources."""
         logger.info(f"Cleaning up route {route.name}: sink_client={route._sink_client is not None}, "
@@ -1281,7 +1287,10 @@ class RoutingEngine:
         route._group_stream_ids.clear()
 
         # Stop stream on sink — skip if another active route uses the same sink
-        skip_sink_stop = self._sink_has_other_active_routes(route)
+        # and the STOP would interrupt that route too
+        skip_sink_stop = self._sink_has_other_active_routes(
+            route
+        ) and not self._sink_stops_single_streams(route.sink_id)
         if skip_sink_stop:
             logger.info(f"Skipping sink STOP for route {route.name}: another route shares the sink")
 

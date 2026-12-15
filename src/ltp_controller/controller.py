@@ -397,6 +397,13 @@ class Controller:
                     logger.info(
                         f"Sink {state.name} serial {'connected' if connected else 'disconnected'}"
                     )
+            # A sink also changes controls by itself (the serial sink switches
+            # frame_buffer for a route): keep what the pages show in step.
+            changed = {k: v for k, v in values.items() if not k.startswith("__")}
+            if changed:
+                state = self.get_sink(sink_id)
+                if state:
+                    state.control_values = {**state.control_values, **changed}
 
     async def _fetch_device_info(self, state: DeviceState) -> None:
         """Fetch capabilities and controls from a device."""

@@ -380,6 +380,84 @@ class TestFrameBufferSwitching:
         assert "generates its own patterns" in reply["message"]
 
 
+class TestControllerGone:
+    """A controller that is restarted, or lost, sends no STOP. Its stream
+    lapses once its connection is closed and no data has come for a while;
+    until 2026-12-15 frame_buffer then stayed on for good."""
+
+    T = 1000.0  # a time.monotonic() reading
+
+    def _streaming(self, monkeypatch):
+        from ltp_serial_sink import sink as module
+
+        self.now = self.T
+        monkeypatch.setattr(module.time, "monotonic", lambda: self.now)
+        self.timeout = module.ORPHAN_STREAM_TIMEOUT_S
+        device = FrameBufferDevice(on=False)
+        sink = _sink(False, device)
+        conn = SimpleNamespace(is_closed=False, peer_ip="127.0.0.1")
+        reply = sink._handle_message(Message(MessageType.STREAM_SETUP, 1), conn)
+        assert reply.data["status"] == "ok"
+        return sink, device, conn
+
+    def _check(self, sink, at):
+        self.now = self.T + at
+        sink._lapse_orphaned_streams(self.now)
+
+    def _data(self, sink):
+        sink._submit_frame = lambda pixels: None
+        sink._pixel_buffer = np.zeros((8, 3), dtype=np.uint8)
+        pixels = np.zeros((8, 3), dtype=np.uint8)
+        sink._controls.get_value = lambda cid, get=sink._controls.get_value: (
+            False if cid == "test_mode" else get(cid))
+        sink._handle_data_packet(SimpleNamespace(
+            pixel_count=8, pixel_data=pixels, chunk_index=0,
+            color_format=SimpleNamespace(name="RGB")))
+
+    def test_a_stream_lapses_when_its_controller_is_gone(self, monkeypatch):
+        sink, device, conn = self._streaming(monkeypatch)
+        conn.is_closed = True
+        self._check(sink, 0)
+        self._check(sink, self.timeout - 1)
+        assert device.on, "not at once"
+        self._check(sink, self.timeout)
+        assert device.sets == [1, 0] and not sink._stream_manager.active_streams
+
+    def test_a_quiet_stream_with_its_controller_stays(self, monkeypatch):
+        sink, device, _ = self._streaming(monkeypatch)
+        self._check(sink, 100 * self.timeout)
+        assert device.on
+
+    def test_data_keeps_a_stream_whose_controller_reconnected(self, monkeypatch):
+        sink, device, conn = self._streaming(monkeypatch)
+        conn.is_closed = True
+        self._check(sink, 0)
+        self.now = self.T + self.timeout - 1
+        self._data(sink)
+        self._check(sink, self.timeout + 5)
+        assert device.on
+
+    def test_data_after_the_lapse_brings_the_stream_back(self, monkeypatch):
+        sink, device, conn = self._streaming(monkeypatch)
+        conn.is_closed = True
+        self._check(sink, 0)
+        self._check(sink, self.timeout)
+        self._data(sink)
+        assert device.on and sink._stream_manager.active_streams
+        self._check(sink, 2 * self.timeout)
+        assert device.sets == [1, 0, 1, 0], "and it lapses again"
+
+    def test_a_stop_after_all_leaves_nothing_to_bring_back(self, monkeypatch):
+        sink, device, conn = self._streaming(monkeypatch)
+        stream = sink._stream_manager.active_streams[0]
+        conn.is_closed = True
+        self._check(sink, 0)
+        self._check(sink, self.timeout)
+        _stop(sink, stream)
+        self._data(sink)
+        assert not device.on
+
+
 class TestRefusalKeepsTheLink:
     """A NAK is an answer: the device is there and the link works."""
 
