@@ -137,6 +137,50 @@ journalctl --user -u ltp-system-audio-source -f
 sudo loginctl enable-linger "$USER"     # only if it is to run with nobody logged in
 ```
 
+### When the sound plays under another account
+
+On a media player the services usually run as `ltp` and the sound plays in
+another user's session, say `tv`. Give that user a copy of the repo of its
+own. Do not run it from `/home/ltp`: the directory holds the controller's
+configuration and keys and should not be opened to other accounts.
+
+As an admin: `sudo apt install git python3-venv pulseaudio-utils`. Then logged
+in as `tv`, in a terminal of its own session:
+
+```bash
+cd ~
+git clone https://github.com/jhaigit/LED-topology.git
+cd LED-topology
+python3 -m venv venv
+venv/bin/pip install -e ".[media-lite]"
+```
+
+and install the user unit as above; its path is `~/LED-topology/venv`, so
+only the sources in `ExecStart` need adapting. It starts when `tv` logs in,
+automatic log-in included, and stops at log-out.
+
+`systemctl --user` needs the user's own session and fails under `sudo -u tv`
+or `su tv`. From another account use `sudo machinectl shell tv@` (package
+`systemd-container`). This copy is updated separately from the one of `ltp`:
+
+```bash
+cd ~/LED-topology && git pull && venv/bin/pip install -e ".[media-lite]"
+systemctl --user restart ltp-system-audio-source
+```
+
+### One source for each shape of display
+
+Give a strip a source of its own instead of routing it one made for a matrix.
+The controller fits a matrix to a strip by laying its rows end to end, so the
+bars of a 16x16 spectrum come out as one or a few bright LEDs per row.
+`--audio-viz` can be given several times, for one recording and one service:
+
+```ini
+ExecStart=%h/LED-topology/venv/bin/ltp-media-source-group --system-audio \
+    --audio-viz "TV Audio:spectrum_matrix:16x16" \
+    --audio-viz "TV Audio Strip:spectrum:160"
+```
+
 ## Enable the services (admin)
 
 ```bash
