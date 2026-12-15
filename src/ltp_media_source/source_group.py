@@ -16,6 +16,7 @@ import yaml
 from pydantic import BaseModel, Field
 
 from ltp_media_source.inputs.base import FitMode, MediaInput
+from ltp_media_source.inputs.system_audio import create_system_audio_input
 from ltp_media_source.inputs.video import VideoInput
 from ltp_media_source.shared_context import SharedMediaContext
 
@@ -74,8 +75,8 @@ class SourceGroupConfig(BaseModel):
     """Configuration for a media source group."""
 
     media_path: str | None = None  # Path for video or audio file
-    input_type: str = "video"  # "video", "audio_file", or "microphone"
-    input_device: str | int | None = None  # Device for microphone input
+    input_type: str = "video"  # "video", "audio_file", "microphone" or "system_audio"
+    input_device: str | int | None = None  # Microphone, or the output to capture
     loop: bool = True
     speed: float = 1.0
     audio_sample_rate: int = 44100
@@ -281,6 +282,16 @@ class MediaSourceGroup:
                 channels=self._config.audio_channels,
             )
 
+        elif input_type == "system_audio":
+            if self._config.audio_output:
+                raise ValueError("audio_output cannot be used with system_audio: it would "
+                                 "play what it captures, and capture that again")
+            return create_system_audio_input(
+                device=self._config.input_device,
+                sample_rate=self._config.audio_sample_rate,
+                channels=self._config.audio_channels,
+            )
+
         else:
             raise ValueError(f"Unknown input type: {input_type}")
 
@@ -385,7 +396,7 @@ class MediaSourceGroup:
         last_frame_time = asyncio.get_event_loop().time()
 
         logger.info(
-            f"Frame loop started for {self._config.media_path} "
+            f"Frame loop started for {self._config.media_path or self._config.input_type} "
             f"at {self._context.frame_rate:.1f} fps"
         )
 
@@ -419,7 +430,7 @@ class MediaSourceGroup:
             return
 
         logger.info(f"Starting MediaSourceGroup with {len(self._config.sources)} sources")
-        logger.info(f"Media: {self._config.media_path}")
+        logger.info(f"Media: {self._config.media_path or self._config.input_type}")
 
         # Create shared context
         self._context = self._create_context()

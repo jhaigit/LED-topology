@@ -53,6 +53,10 @@ Examples:
   ltp-media-source-group --microphone \\
       --audio-viz "LiveVU:vu:60"
 
+  # What this host is playing (Linux; run it in the session that plays)
+  ltp-media-source-group --system-audio \\
+      --audio-viz "Desktop:spectrum_matrix:16x16"
+
 Source specification format:
   --video "NAME:WIDTHxHEIGHT[:FIT_MODE]"
     NAME       - Source name for mDNS
@@ -99,6 +103,14 @@ Available visualizers:
         const="default",
         metavar="DEVICE",
         help="Microphone input (device index, name, or 'default')",
+    )
+    input_group.add_argument(
+        "--system-audio",
+        nargs="?",
+        const="default",
+        metavar="OUTPUT",
+        help="What this host is playing: the default output, or the one named "
+        "(Linux: a name from 'pactl list short sinks'; elsewhere: a loopback device)",
     )
 
     # Source specifications (repeatable)
@@ -283,7 +295,17 @@ def main() -> int:
             print(f"Error loading configuration: {e}", file=sys.stderr)
             return 1
 
-    elif args.input or args.audio or args.microphone is not None:
+    elif (
+        args.input
+        or args.audio
+        or args.microphone is not None
+        or args.system_audio is not None
+    ):
+        if args.system_audio is not None and args.audio_output:
+            print("Error: --audio-output cannot be used with --system-audio: it would play "
+                  "what it captures, and capture that again", file=sys.stderr)
+            return 1
+
         # Build config from command-line arguments
         sources = []
 
@@ -320,6 +342,10 @@ def main() -> int:
             input_type = "audio_file"
             media_path = args.audio
             input_device = None
+        elif args.system_audio is not None:
+            input_type = "system_audio"
+            media_path = None
+            input_device = None if args.system_audio == "default" else args.system_audio
         else:  # args.microphone
             input_type = "microphone"
             media_path = None
@@ -356,7 +382,7 @@ def main() -> int:
         group = MediaSourceGroup(config)
 
     else:
-        print("Error: One of --config, --input, --audio, or --microphone is required", file=sys.stderr)
+        print("Error: One of --config, --input, --audio, --microphone, or --system-audio is required", file=sys.stderr)
         return 1
 
     # Setup event loop
@@ -379,6 +405,10 @@ def main() -> int:
         loop.run_until_complete(group.run_forever())
     except KeyboardInterrupt:
         pass
+    except (RuntimeError, ValueError) as e:
+        # The input could not be opened.
+        print(f"Error: {e}", file=sys.stderr)
+        return 1
     finally:
         loop.close()
 

@@ -93,6 +93,50 @@ If the radar is never found after a restart and the log names no stale link,
 check `bluetoothctl info <address>`: `Connected: yes` with no source running
 means BlueZ still holds it; `bluetoothctl disconnect <address>` frees it.
 
+## System audio source configuration
+
+Shows what a host is playing. Unlike the other services it belongs to the
+user whose session plays the sound, not to `ltp`: the sound server is that
+user's, and another account cannot reach it. It is therefore a systemd *user*
+unit, installed by that user, without sudo.
+
+The recording is made by `parec` (package `pulseaudio-utils`) or, if that is
+not there, by `pw-record` (package `pipewire-bin`). Of the Python extras,
+`media-lite` is enough; the `media` extra and PortAudio are not needed. Ubuntu Desktop and Raspberry Pi OS with desktop have
+a sound server; Raspberry Pi OS Lite needs one first:
+
+```bash
+sudo apt install pulseaudio-utils
+sudo apt install pipewire pipewire-pulse wireplumber   # Raspberry Pi OS Lite only
+venv/bin/pip install -e ".[media-lite]"
+```
+
+A program that plays straight to the ALSA hardware, past the sound server,
+is not heard. Try it first, with something playing:
+
+```bash
+venv/bin/ltp-media-source-group --system-audio -v \
+    --audio-viz "Desktop:spectrum_matrix:16x16"        # Ctrl-C to stop
+```
+
+It takes the default output, and under PipeWire follows when that changes
+(under PulseAudio proper it stays with the one it started on). To pin one,
+give its name from `pactl list short sinks`: `--system-audio NAME`. In a YAML
+file for `--config` the same is `input_type: system_audio`, and
+`input_device: NAME` to pin one.
+
+Then adapt `ExecStart` in `ltp-system-audio-source.service` (path of the venv,
+name and size of the display) and:
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/ltp-system-audio-source.service ~/.config/systemd/user/
+systemctl --user daemon-reload
+systemctl --user enable --now ltp-system-audio-source
+journalctl --user -u ltp-system-audio-source -f
+sudo loginctl enable-linger "$USER"     # only if it is to run with nobody logged in
+```
+
 ## Enable the services (admin)
 
 ```bash

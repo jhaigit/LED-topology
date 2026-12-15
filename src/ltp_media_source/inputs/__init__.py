@@ -6,13 +6,13 @@ from ltp_media_source.inputs.gif import GifInput
 from ltp_media_source.inputs.video import VideoInput
 from ltp_media_source.inputs.camera import CameraInput
 from ltp_media_source.inputs.screen import ScreenInput
+from ltp_media_source.inputs.system_audio import SystemAudioInput, create_system_audio_input
 
 # Optional audio inputs (require sounddevice and/or PyAV)
 try:
     from ltp_media_source.inputs.audio import AudioFileInput, AudioOnlyContext, HAS_PYAV
     from ltp_media_source.inputs.microphone import (
         MicrophoneInput,
-        SystemAudioInput,
         list_audio_devices,
         get_default_input_device,
         HAS_SOUNDDEVICE as _HAS_SOUNDDEVICE,
@@ -26,7 +26,6 @@ except ImportError:
     AudioFileInput = None  # type: ignore
     AudioOnlyContext = None  # type: ignore
     MicrophoneInput = None  # type: ignore
-    SystemAudioInput = None  # type: ignore
     list_audio_devices = None  # type: ignore
     get_default_input_device = None  # type: ignore
 
@@ -37,13 +36,13 @@ INPUT_TYPES = {
     "video": VideoInput,
     "camera": CameraInput,
     "screen": ScreenInput,
+    "system_audio": create_system_audio_input,  # needs no audio library on Linux
 }
 
 # Add audio inputs if available
 if HAS_AUDIO_INPUTS:
     INPUT_TYPES["audio_file"] = AudioFileInput
     INPUT_TYPES["microphone"] = MicrophoneInput
-    INPUT_TYPES["system_audio"] = SystemAudioInput
 
 
 def create_input(input_type: str, **kwargs) -> MediaInput:
@@ -69,6 +68,7 @@ __all__ = [
     "AudioOnlyContext",
     "MicrophoneInput",
     "SystemAudioInput",
+    "create_system_audio_input",
     "list_audio_devices",
     "get_default_input_device",
 ]

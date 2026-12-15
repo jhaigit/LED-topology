@@ -120,7 +120,7 @@ class TestMicrophoneInput:
     def test_system_audio_input_type(self):
         """Test SystemAudioInput input_type."""
         try:
-            from ltp_media_source.inputs.microphone import SystemAudioInput
+            from ltp_media_source.inputs.system_audio import SystemAudioInput
             assert SystemAudioInput.input_type == "system_audio"
         except (ImportError, RuntimeError):
             pytest.skip("sounddevice not available")
@@ -484,11 +484,9 @@ class TestInputRegistry:
         if HAS_AUDIO_INPUTS:
             assert 'audio_file' in INPUT_TYPES
             assert 'microphone' in INPUT_TYPES
-            assert 'system_audio' in INPUT_TYPES
         else:
             assert 'audio_file' not in INPUT_TYPES
             assert 'microphone' not in INPUT_TYPES
-            assert 'system_audio' not in INPUT_TYPES
 
     def test_create_input_factory(self):
         """Test create_input factory function with audio types."""

@@ -1,0 +1,18 @@
+# A systemd USER unit: goes into ~/.config/systemd/user/ of the user whose
+# session plays the sound (see "System audio source configuration" in
+# README.md), not into /etc/systemd/system/.
+[Unit]
+Description=LTP System Audio Source (what this host is playing -> LTP source)
+Documentation=https://github.com/jhaigit/LED-topology
+After=pipewire-pulse.service pulseaudio.service
+
+[Service]
+# %h is the user's home. Each --audio-viz is one source for the controller to
+# route: NAME:VISUALIZER:WIDTHxHEIGHT[:COLOR_MODE], or a LED count for a strip.
+ExecStart=%h/LED-topology/venv/bin/ltp-media-source-group --system-audio --audio-viz "System Audio:spectrum_matrix:16x16"
+# The sound server may not be up yet at log-in.
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

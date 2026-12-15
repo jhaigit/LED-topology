@@ -67,6 +67,7 @@ class SharedMediaContext:
         self._input = media_input
         self._audio_sample_rate = audio_sample_rate
         self._audio_channels = audio_channels
+        self._audio_buffer_duration = audio_buffer_duration
 
         # Audio buffer for visualization
         self._audio_buffer = AudioRingBuffer(
@@ -268,6 +269,7 @@ class SharedMediaContext:
                 return
 
             self._input.open()
+            self._adopt_input_sample_rate()
             self._running = True
             self._playing = True
             self._paused = False
@@ -281,6 +283,24 @@ class SharedMediaContext:
                     logger.warning(f"Failed to start audio playback: {e}")
 
             logger.info(f"SharedMediaContext started: {self.media_path}")
+
+    def _adopt_input_sample_rate(self) -> None:
+        """Go by the rate the input really delivers: a microphone falls back
+        to its own when it does not support the one asked for. The analyzers
+        are made after start() and take the rate from here; with the wrong
+        one every frequency is off."""
+        rate = getattr(self._input, "sample_rate", None)
+        if not isinstance(rate, int) or rate == self._audio_sample_rate:
+            return
+        logger.info(f"Audio input runs at {rate} Hz, not {self._audio_sample_rate} Hz")
+        self._audio_sample_rate = rate
+        self._audio_buffer = AudioRingBuffer(
+            duration_sec=self._audio_buffer_duration,
+            sample_rate=rate,
+            channels=self._audio_channels,
+        )
+        if self._audio_playback is not None:
+            self._audio_playback.sample_rate = rate
 
     async def stop(self) -> None:
         """Stop the media context.

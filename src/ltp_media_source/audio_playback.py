@@ -126,6 +126,11 @@ class AudioPlayback:
         """Audio sample rate."""
         return self._sample_rate
 
+    @sample_rate.setter
+    def sample_rate(self, rate: int) -> None:
+        """Takes effect at the next start()."""
+        self._sample_rate = rate
+
     @property
     def channels(self) -> int:
         """Number of output channels."""
