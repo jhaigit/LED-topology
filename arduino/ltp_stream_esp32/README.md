@@ -34,6 +34,18 @@ Pins are in `config.h` and can be overridden at build time
 (`-DWS2812_PIN=...`). Only one output is active at a time, selected by the
 `led_type` control.
 
+**No heartbeat LED.** The serial version blinks the built-in LED of an
+Arduino Uno or Nano (see "Heartbeat LED" in
+[its README](../ltp_stream_serial/README.md)); this sketch drives no status
+LED at all. The reason is the boards, not the firmware: which GPIO carries a
+built-in LED differs from board to board, and some have none. It could be
+added as an optional build setting (`-DHEARTBEAT_PIN=...`, left out by
+default) toggled in `loop()`, the way `ltp_esp32_ring` drives its
+`STATUS_LED_PIN` (GPIO 2, the LED of the ESP32 dev board), and like that one
+it could show the WiFi state by its blink rate. Not built (looked at
+2026-12-09). Until then the signs of life are the USB console (`info`) and
+the `_ltp-sink._tcp` advertisement on the network.
+
 ## Build and upload
 
 ```bash

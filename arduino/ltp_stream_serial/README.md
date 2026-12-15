@@ -38,6 +38,7 @@ The ESP32 version, on WiFi, is `ltp_stream_esp32`.
 | WS2812 frame time | 102 us per pixel | 30 us per pixel plus the calculation | 30 us per pixel |
 | Patterns | 12 | 12 | 18 |
 | Frame buffer as an option | no | no | yes: WS2812, up to 256 pixels |
+| Heartbeat LED | D13, the built-in LED | none | none |
 | Status display | none | none | optional: a 16 x 2 serial LCD on pin 1 |
 | Settings | EEPROM, address 128 | EEPROM, address 128 | EEPROM (emulated in flash), address 128 |
 
@@ -54,6 +55,43 @@ Teensy 4.0 build is set up for the circuit in the next section, which lifts
 it to 5 V. An OctoWS2811 adaptor board does the same: pin 14 is its strip 2.
 
 Only one output is active at a time, selected by the `led_type` control.
+
+### Heartbeat LED
+
+**ATmega328P:** the built-in LED on D13 changes state every 0.5 s, so it
+blinks once a second. D13 is free because the 328P build bit-bangs its
+clocked LEDs on D3 and D2 and does not use SPI. The pin and the interval are
+`HEARTBEAT_PIN` and `HEARTBEAT_INTERVAL_MS` in `config.h`; without
+`HEARTBEAT_PIN` the code is left out.
+
+What it shows is that the main loop is running, and nothing more: it blinks
+the same with no strip connected, with no host, and while frames are being
+cut short. An LED that stays on or stays off means the firmware has hung or
+the board has no power. The state changes between frames, never
+inside one, so it costs the WS2812 timing nothing; with a long strip a
+change can come up to one frame late (0.1 s at 1000 WS2812 pixels). No test
+watches the pin.
+
+**Teensy 3.2 and 4.0: none.** Their built-in LED is on pin 13, which is also
+the SPI clock for APA102 and LPD8806, and the firmware starts SPI at
+power-up whatever `led_type` is set, so the pin is never free. Toggling it
+with a clocked strip connected would clock rubbish into the strip. Until
+one of the following is built, an answer to
+`python -m ltp_serial_cli /dev/ttyACM0 info` is the sign of life.
+On a Teensy 4.0 with the status display, the display is one too: its second
+line changes every 4 s, from `loop()`. Text that stands still is not: the
+display keeps the last it was sent when the firmware hangs.
+
+Two ways to add one, neither built (looked at 2026-12-09):
+
+| | How | Gives | Costs |
+| --- | --- | --- | --- |
+| Share pin 13 | Start SPI only when `led_type` is a clocked type, and blink pin 13 while it is WS2812; hand the pin over when `led_type` changes | A heartbeat on the built-in LED for WS2812, which is what the 16 x 16 matrix below is | None for APA102 and LPD8806. The hand-over of the pin is new code, to be tried on the board |
+| A pin of its own | Define `HEARTBEAT_PIN` as any free pin and have `platformInit()` set it as an output; the code in `loop()` is already shared by all boards | A heartbeat with every LED type | An external LED and resistor |
+
+The heartbeat could also say more than "running", as the status LED of
+`ltp_esp32_ring` does with its blink rate: a different rate while a host is
+talking to the device, or while frames are being cut. Not built either.
 
 ## Teensy 4.0 with a 16 x 16 WS2812 matrix
 

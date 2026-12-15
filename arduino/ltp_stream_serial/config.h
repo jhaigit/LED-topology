@@ -143,7 +143,9 @@
 // WS2812 data: pin 2, strip 1 of an OctoWS2811 adaptor board.
 #define WS2812_PIN_NUMBER       2
 
-// Clocked LEDs on hardware SPI: 11 = data, 13 = clock.
+// Clocked LEDs on hardware SPI: 11 = data, 13 = clock. Pin 13 is also the
+// built-in LED, which is why the Teensy builds define no HEARTBEAT_PIN: see
+// "Heartbeat LED" in the README before adding one.
 #define APA102_DATA_PIN_NUMBER  11
 #define APA102_CLOCK_PIN_NUMBER 13
 // Clock rates ltp_serial_v2 runs these strips at; long or unshielded wiring
