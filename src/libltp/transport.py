@@ -311,6 +311,11 @@ class ControlClient:
     def is_connected(self) -> bool:
         return self._connection is not None and not self._connection.is_closed
 
+    @property
+    def peer_ip(self) -> str | None:
+        """Address of the server this client is connected to."""
+        return self._connection.peer_ip if self.is_connected and self._connection else None
+
     def _next_seq(self) -> int:
         """Get next sequence number."""
         self._seq += 1

@@ -129,8 +129,9 @@ class SinkController:
                 if self._pool and not self._pool.is_connected(sink_id):
                     raise ConnectionError("Pool connection closed")
                 # Check if host changed (e.g., DHCP renewal)
-                if stream.sender.host != sink.host:
-                    logger.info(f"Host changed for {sink_id}: {stream.sender.host} -> {sink.host}, recreating stream")
+                data_host = self._pool.data_host(sink) if self._pool else sink.host
+                if stream.sender.host != data_host:
+                    logger.info(f"Host changed for {sink_id}: {stream.sender.host} -> {data_host}, recreating stream")
                     raise ConnectionError("Host changed")
                 # Check if pixel count changed (device might have reconnected with different config)
                 current_pixel_count = self._get_pixel_count(sink)
@@ -160,7 +161,7 @@ class SinkController:
         stream_id = setup_resp.data["stream_id"]
 
         # Start sender
-        sender = DataSender(sink.host, udp_port)
+        sender = DataSender(self._pool.data_host(sink), udp_port)
         await sender.start()
 
         # Start stream

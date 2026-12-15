@@ -468,6 +468,10 @@ class V2Renderer:
             ctrl = self._controls.get(control_id)
             ctrl_type_code = self._get_control_type_code(ctrl.control_type if ctrl else "uint8")
             return self._device.get_control(control_id, ctrl_type_code)
+        except LtpDeviceError as e:
+            # A refusal is an answer: the link is fine and stays open.
+            logger.warning(f"Device refused to read control {control_id}: {e}")
+            return None
         except LtpError as e:
             ctrl = self._controls.get(control_id)
             ctrl_name = ctrl.name if ctrl else f"id={control_id}"
@@ -515,6 +519,10 @@ class V2Renderer:
             # Re-read INFO_ALL so device_info (and anything derived from it,
             # such as the advertised sink name) reflects the stored name.
             self._device_info = self._device.refresh_info()
+        except LtpDeviceError as e:
+            # A refusal is an answer: the link is fine and stays open.
+            logger.warning(f"Device refused the name {name!r}: {e}")
+            return None
         except LtpError as e:
             logger.warning(f"Failed to set device name to {name!r}: {e}")
             self._close_device()
@@ -574,6 +582,10 @@ class V2Renderer:
             for i in range(0, len(raw) - 2, 3):
                 pixels.append([raw[i], raw[i + 1], raw[i + 2]])
             return pixels
+        except LtpDeviceError as e:
+            # A refusal is an answer: the link is fine and stays open.
+            logger.warning(f"Device refused to send its pixels: {e}")
+            return None
         except LtpError as e:
             logger.warning(f"Failed to read pixels: {e}")
             self._close_device()

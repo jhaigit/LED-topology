@@ -486,3 +486,20 @@ class TestRefusalKeepsTheLink:
         device = renderer._device
         assert not renderer.set_control(FRAME_BUFFER_ID, 1)
         assert device.closed and not renderer.is_connected()
+
+    def test_refused_reads_keep_the_device_open(self):
+        # An Uno with 160 LEDs cannot fit them all in one answer and says
+        # BUFFER_OVERFLOW. Until 2026-12-15 that closed the link, and opening
+        # it again restarts the Uno.
+        from ltp_serial_cli.exceptions import LtpDeviceError
+
+        def refuse(*args):
+            raise LtpDeviceError(0x05, 0x11)
+
+        renderer = self._renderer(None)
+        device = renderer._device
+        device.get_pixels = device.get_control = device.set_name = refuse
+        assert renderer.get_pixels() is None
+        assert renderer.get_control(FRAME_BUFFER_ID) is None
+        assert renderer.set_name("x") is None
+        assert renderer.is_connected() and not device.closed

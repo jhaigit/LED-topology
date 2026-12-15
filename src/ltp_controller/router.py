@@ -510,7 +510,7 @@ class RoutingEngine:
         route._sink_stream_id = setup_resp.data["stream_id"]
 
         # Start data sender to sink
-        route._sender = DataSender(sink.host, sink_udp_port)
+        route._sender = DataSender(self._data_host(sink), sink_udp_port)
         await route._sender.start()
 
         # Start stream on sink
@@ -737,7 +737,7 @@ class RoutingEngine:
         route._sink_stream_id = setup_resp.data["stream_id"]
 
         # Start data sender to sink
-        route._sender = DataSender(sink.host, sink_udp_port)
+        route._sender = DataSender(self._data_host(sink), sink_udp_port)
         await route._sender.start()
 
         # Start stream on sink
@@ -853,7 +853,7 @@ class RoutingEngine:
                 udp_port = setup_resp.data["udp_port"]
                 stream_id = setup_resp.data["stream_id"]
 
-                sender = DataSender(sink.host, udp_port)
+                sender = DataSender(self._data_host(sink), udp_port)
                 await sender.start()
 
                 start_req = stream_control(0, stream_id, StreamAction.START)
@@ -958,7 +958,7 @@ class RoutingEngine:
                 udp_port = setup_resp.data["udp_port"]
                 stream_id = setup_resp.data["stream_id"]
 
-                sender = DataSender(sink.host, udp_port)
+                sender = DataSender(self._data_host(sink), udp_port)
                 await sender.start()
 
                 start_req = stream_control(0, stream_id, StreamAction.START)
@@ -1251,6 +1251,10 @@ class RoutingEngine:
             if other.id != route.id and other.sink_id == route.sink_id and other.status == RouteStatus.CONNECTED:
                 return True
         return False
+
+    def _data_host(self, sink: DeviceState) -> str:
+        """The address to send the sink's pixel data to."""
+        return self._pool.data_host(sink) if self._pool else sink.host
 
     def _sink_stops_single_streams(self, sink_id: str) -> bool:
         """Whether a STOP ends only the stream it names on this sink. Others

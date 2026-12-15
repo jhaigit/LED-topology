@@ -379,6 +379,23 @@ class SinkConnectionPool:
             return conn
         return None
 
+    def data_host(self, sink: DeviceState) -> str:
+        """The address to send a sink's pixel data to: the one its control
+        connection uses.
+
+        sink.host follows discovery and can have changed since that
+        connection was made (on the controller's own host, a loopback address
+        first and the LAN address later). A sink that requires auth takes
+        pixels only from the address that claimed it, and the sender's own
+        address depends on the one it sends to.
+        """
+        conn = self.get_connection(sink.id)
+        peer_ip = conn.client.peer_ip if conn else None
+        # A link-local IPv6 address is of no use without its interface.
+        if not peer_ip or peer_ip.lower().startswith("fe80"):
+            return sink.host
+        return peer_ip
+
     async def request(self, sink_id: str, message: Message, timeout: float = 5.0) -> Message | None:
         """Send a request and wait for response on a pooled connection.
 

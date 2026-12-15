@@ -16,7 +16,9 @@ from libltp.protocol import control_set
 from libltp.types import ErrorCode, MessageType
 from ltp_controller.controller import Controller, DeviceState
 from ltp_controller.keystore import KeyStore
+from ltp_controller.router import RoutingEngine
 from ltp_controller.sink_connection_pool import SinkConnectionPool
+from ltp_controller.sink_control import SinkController
 from ltp_serial_sink.sink import SerialSink, SerialSinkConfig
 
 PSK = secrets.token_bytes(16)
@@ -119,6 +121,44 @@ class TestPoolClaimsSink:
         await pool._disconnect_from_sink(state.id)
         await asyncio.sleep(0.05)
         assert not sink._auth_guard.claimed  # graceful release freed the lease
+
+
+class TestPixelDataAfterAnAddressChange:
+    """Seen on 2026-12-15 on the controller's own host: the sink took local
+    modes but neither fills nor routes, and logged "Dropping pixel data from
+    unbound source". Discovery had come to list another address than the one
+    the control connection was made to, pixel data went there, and so came
+    from another address than the one that had claimed the sink."""
+
+    @pytest.fixture()
+    async def moved(self, harness):
+        controller, pool, sink, state = harness
+        await pool._connect_to_sink(state)  # over 127.0.0.1
+        state.device.properties["pixels"] = "30"
+        state.device.addresses = ["::1"]
+        return controller, pool, sink, state
+
+    async def _arrives(self, sink):
+        for _ in range(100):
+            if sink._packet_count:
+                return True
+            await asyncio.sleep(0.01)
+        return False
+
+    async def test_fill_arrives(self, moved):
+        controller, pool, sink, state = moved
+        result = await SinkController(controller, pool).fill_solid(state.id, (9, 9, 9))
+        assert result["status"] == "ok"
+        assert await self._arrives(sink)
+
+    async def test_a_route_sends_to_the_same_address(self, moved):
+        controller, pool, sink, state = moved
+        engine = RoutingEngine(controller, connection_pool=pool)
+        assert engine._data_host(state) == "127.0.0.1"
+
+    async def test_without_a_connection_discovery_decides(self, harness):
+        controller, pool, sink, state = harness
+        assert pool.data_host(state) == state.host
 
 
 def _keystore_with(sink: SerialSink, psk: bytes) -> KeyStore:
