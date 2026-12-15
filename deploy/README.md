@@ -159,6 +159,17 @@ and install the user unit as above; its path is `~/LED-topology/venv`, so
 only the sources in `ExecStart` need adapting. It starts when `tv` logs in,
 automatic log-in included, and stops at log-out.
 
+If the environment was made with `activate.sh`, it is not `venv/` but
+`.venv-<host>/`, for example `.venv-block/`. Use that name in the commands
+here and in the unit, or the service fails with `status=203/EXEC`:
+
+```bash
+sed -i "s#LED-topology/venv/#LED-topology/.venv-$(hostname -s)/#" \
+    ~/.config/systemd/user/ltp-system-audio-source.service
+systemctl --user daemon-reload
+systemctl --user restart ltp-system-audio-source
+```
+
 `systemctl --user` needs the user's own session and fails under `sudo -u tv`
 or `su tv`. From another account use `sudo machinectl shell tv@` (package
 `systemd-container`). This copy is updated separately from the one of `ltp`:
