@@ -327,8 +327,6 @@ def scale_buffer(
     Returns:
         Scaled buffer
     """
-    from scipy.ndimage import zoom
-
     # Handle enum values if passed
     if hasattr(mode, "value"):
         mode = mode.value
@@ -391,6 +389,10 @@ def scale_buffer(
 
     # For 2D scaling, use scipy zoom
     if source.ndim == 3 and len(target_shape) == 2:
+        # Imported here: a serial sink host scales strips only, and its
+        # `serial` extra does not install scipy.
+        from scipy.ndimage import zoom
+
         src_h, src_w = source.shape[:2]
         tgt_h, tgt_w = target_shape
 

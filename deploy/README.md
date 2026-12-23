@@ -39,8 +39,7 @@ mkdir -p ~/.config/ltp
 #   venv/bin/pip install -e ".[radar]"
 ```
 
-- A host that only runs the serial sink fleet needs the `controller` extra too:
-  fleet mode uses `cryptography`, which `serial` alone does not install.
+- A host that only runs the serial sink fleet can install `".[serial]"` alone.
 - `~/.config/ltp` must exist before the controller or fleet service starts:
   their units list it in `ReadWritePaths`, and systemd does not start a unit
   when such a path is missing.
@@ -50,10 +49,11 @@ mkdir -p ~/.config/ltp
   commands here and in `ExecStart` of the units, or the service fails with
   `status=203/EXEC`.
 
-Check the compiled libraries before going on (controller and serial hosts):
+Check the compiled libraries before going on:
 
 ```bash
-venv/bin/python -c "import numpy, scipy.ndimage, serial, ltp_serial_sink.enrollment; print('ok')"
+venv/bin/python -c "import numpy, serial, ltp_serial_sink.enrollment; print('ok')"   # serial host
+venv/bin/python -c "import numpy, scipy.ndimage, cryptography; print('ok')"          # controller host
 ```
 
 ## Controller configuration
@@ -83,14 +83,15 @@ Write `~/serial-fleet.yaml` (see `configs/serial-fleet-example.yaml`).
 Fleet mode probes matching USB serial ports and runs one sink per LTP
 device found; names come from the devices themselves.
 
-The example's `usb_ids` admits only CH340 adapters and the Uno R3, so a Teensy
-is skipped. For a host with only Teensys this is enough:
+Only adapters listed in `usb_ids` are probed; the example lists the CH340, the
+Uno R3 and the Teensy, so add any other (compare with `lsusb`). For a host with
+only Teensys this is enough:
 
 ```yaml
 fleet:
   scan:
     include: ["/dev/ttyACM*"]
-    usb_ids: ["16c0:0483"]     # Teensy USB serial; compare with lsusb
+    usb_ids: ["16c0:0483"]     # Teensy USB serial
 ```
 
 Check that the device answers, with the fleet service stopped (it holds the

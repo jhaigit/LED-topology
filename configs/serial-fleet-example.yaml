@@ -24,6 +24,7 @@ fleet:
     usb_ids:
       - "1a86:7523"   # CH340 (Nano clones)
       - "2341:0043"   # Arduino Uno R3
+      - "16c0:0483"   # Teensy (USB serial)
       # - "10c4:ea60" # CP2102
 
     baudrate: 115200
