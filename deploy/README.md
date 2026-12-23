@@ -8,7 +8,8 @@ config paths if yours differ.
 ## One-time host setup (admin)
 
 ```bash
-sudo apt install -y python3-venv git
+sudo apt install -y python3-venv git avahi-daemon avahi-utils
+sudo apt install -y libopenblas0               # 32-bit Raspberry Pi OS only, see below
 sudo useradd -m -s /usr/sbin/nologin ltp     # if the account doesn't exist
 sudo usermod -aG dialout ltp                  # serial-sink host only
 sudo usermod -aG i2c ltp                       # thermal-source host only
@@ -18,18 +19,41 @@ sudo usermod -aG bluetooth ltp                 # radar-source host only
 
 The `ltp` account needs no sudo and should not get any.
 
+On 32-bit Raspberry Pi OS, pip takes NumPy from piwheels, and that build uses
+the system's OpenBLAS. Without `libopenblas0` the services fail with
+`libopenblas.so.0: cannot open shared object file` (2pi, Trixie, 2026-12-22).
+
 ## Install (as ltp)
 
 ```bash
-sudo -iu ltp
+sudo -u ltp -H bash      # not "sudo -i": the account's shell is nologin
+cd ~
 git clone https://github.com/jhaigit/LED-topology.git ~/LED-topology
 cd ~/LED-topology
 python3 -m venv venv
 venv/bin/pip install -e ".[controller,serial]"
+mkdir -p ~/.config/ltp
 # on a thermal-sensor host, include the thermal extra:
 #   venv/bin/pip install -e ".[thermal]"
 # on a radar (LD2410C, Bluetooth) host, the radar extra:
 #   venv/bin/pip install -e ".[radar]"
+```
+
+- A host that only runs the serial sink fleet needs the `controller` extra too:
+  fleet mode uses `cryptography`, which `serial` alone does not install.
+- `~/.config/ltp` must exist before the controller or fleet service starts:
+  their units list it in `ReadWritePaths`, and systemd does not start a unit
+  when such a path is missing.
+- If the environment was made with `activate.sh` it is `.venv-<host>/`, not
+  `venv/`, and `activate.sh` does not install `cryptography`: run the `pip
+  install` line above with `.venv-<host>/bin/pip`. Use that name in the
+  commands here and in `ExecStart` of the units, or the service fails with
+  `status=203/EXEC`.
+
+Check the compiled libraries before going on (controller and serial hosts):
+
+```bash
+venv/bin/python -c "import numpy, scipy.ndimage, serial, ltp_serial_sink.enrollment; print('ok')"
 ```
 
 ## Controller configuration
@@ -58,6 +82,23 @@ venv/bin/ltp-controller -c ~/controller.yaml
 Write `~/serial-fleet.yaml` (see `configs/serial-fleet-example.yaml`).
 Fleet mode probes matching USB serial ports and runs one sink per LTP
 device found; names come from the devices themselves.
+
+The example's `usb_ids` admits only CH340 adapters and the Uno R3, so a Teensy
+is skipped. For a host with only Teensys this is enough:
+
+```yaml
+fleet:
+  scan:
+    include: ["/dev/ttyACM*"]
+    usb_ids: ["16c0:0483"]     # Teensy USB serial; compare with lsusb
+```
+
+Check that the device answers, with the fleet service stopped (it holds the
+port):
+
+```bash
+venv/bin/python -m ltp_serial_cli /dev/ttyACM0 info
+```
 
 ## Thermal source configuration
 
@@ -209,17 +250,18 @@ journalctl -u ltp-controller -f
 ## Firewall
 
 Inbound: `8080/tcp` (web UI/API). mDNS discovery needs `5353/udp`
-multicast. Sink hosts additionally use dynamically-assigned TCP/UDP
+multicast. Serial fleet hosts need `7420/tcp` for enrollment from the
+controller's Fleets tab. Sink hosts additionally use dynamically-assigned TCP/UDP
 ports for control/data — on a firewalled sink host, pin them in the
 sink config instead of using auto ports.
 
 ## Upgrades
 
 ```bash
-sudo -iu ltp bash -c 'cd ~/LED-topology && git pull && venv/bin/pip install -qe ".[controller,serial]"'
+sudo -u ltp -H bash -c 'cd ~/LED-topology && git pull && venv/bin/pip install -qe ".[controller,serial]"'
 sudo systemctl restart ltp-controller ltp-serial-sink-fleet
 # thermal-sensor host: add the thermal extra + restart its unit
-#   sudo -iu ltp bash -c 'cd ~/LED-topology && git pull && venv/bin/pip install -qe ".[thermal]"'
+#   sudo -u ltp -H bash -c 'cd ~/LED-topology && git pull && venv/bin/pip install -qe ".[thermal]"'
 #   sudo systemctl restart ltp-thermal-source
 ```
 
