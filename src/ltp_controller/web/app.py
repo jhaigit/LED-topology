@@ -1169,6 +1169,7 @@ def create_app(
 
         config = {
             "virtual_sources": virtual_source_manager.to_config() if virtual_source_manager else [],
+            "scalar_sources": scalar_source_manager.to_config() if scalar_source_manager else [],
             "routes": [],
             "rules": rule_engine.to_config() if rule_engine else [],
             "sequences": sequence_manager.to_config() if sequence_manager else [],
@@ -1449,7 +1450,8 @@ def create_app(
         Request body: {"path": "/path/to/config.yaml"} or empty for default
         Uses the config file path from startup if not specified.
         Preserves existing config settings (device, logging, web, etc.)
-        and only updates routes, rules, and virtual_sources sections.
+        and only updates the sections of what is made in the web UI: routes,
+        rules, sequences, sink groups, virtual and scalar sources.
         """
         import yaml
 
@@ -1472,10 +1474,12 @@ def create_app(
         except Exception as e:
             logger.warning(f"Could not read existing config: {e}")
 
-        # Update only the routes, rules, virtual_sources, and sink_groups sections
+        # Update only the sections of what is made in the web UI
         existing_config["virtual_sources"] = (
             virtual_source_manager.to_config() if virtual_source_manager else []
         )
+        if scalar_source_manager:
+            existing_config["scalar_sources"] = scalar_source_manager.to_config()
         existing_config["rules"] = rule_engine.to_config() if rule_engine else []
         existing_config["sequences"] = sequence_manager.to_config() if sequence_manager else []
         existing_config["sink_groups"] = controller.sink_group_manager.to_config()

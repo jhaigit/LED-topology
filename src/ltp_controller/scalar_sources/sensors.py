@@ -200,6 +200,7 @@ class EnvironmentSensor(ScalarSource):
     """
 
     source_type = "environment"
+    simulated = True
 
     def __init__(self, config: ScalarSourceConfig | None = None):
         self._base_temp = 22.0
@@ -302,6 +303,7 @@ class MultiZoneSensor(ScalarSource):
     """
 
     source_type = "multi_zone"
+    simulated = True
 
     def __init__(self, config: ScalarSourceConfig | None = None, zone_count: int = 4):
         self._zone_count = zone_count
@@ -376,6 +378,7 @@ class GPIOSensor(ScalarSource):
     """
 
     source_type = "gpio_input"
+    simulated = True
 
     def __init__(self, config: ScalarSourceConfig | None = None, pin_count: int = 8):
         self._pin_count = pin_count

@@ -16,7 +16,7 @@ from ltp_controller.input_manager import InputEventManager
 from ltp_controller.router import RouteMode, RouteTransform, RoutingEngine
 from ltp_controller.rule_engine import RuleEngine
 from ltp_controller.rules import Action, ActionType, ComparisonOp, Trigger, TriggerType
-from ltp_controller.scalar_sources import ScalarSourceManager, SCALAR_SOURCE_TYPES
+from ltp_controller.scalar_sources import ScalarSourceManager
 from ltp_controller.sequence import SequenceManager
 from ltp_controller.settings import describe_running_settings, read_location
 from ltp_controller.sink_connection_pool import SinkConnectionPool
@@ -533,28 +533,7 @@ def main() -> int:
     scalar_source_manager = ScalarSourceManager()
 
     # Load pre-configured scalar sources
-    ss_config = config.get("scalar_sources", [])
-    for ss_data in ss_config:
-        try:
-            source_type = ss_data.get("type")
-            if source_type not in SCALAR_SOURCE_TYPES:
-                logger.error(f"Unknown scalar source type: {source_type}")
-                continue
-
-            from ltp_controller.scalar_sources import ScalarSourceConfig
-
-            ss_config_obj = ScalarSourceConfig(
-                name=ss_data.get("name", f"Scalar Source"),
-                description=ss_data.get("description", ""),
-                sample_rate=ss_data.get("sample_rate", 1.0),
-                enabled=ss_data.get("enabled", True),
-            )
-            source_class = SCALAR_SOURCE_TYPES[source_type]
-            source = source_class(ss_config_obj)
-            scalar_source_manager.add(source)
-            logger.info(f"Created scalar source: {ss_config_obj.name}")
-        except Exception as e:
-            logger.error(f"Failed to create scalar source: {e}")
+    scalar_source_manager.load_from_config(config.get("scalar_sources", []))
 
     # Load pre-configured routes
     routes_config = config.get("routes", [])

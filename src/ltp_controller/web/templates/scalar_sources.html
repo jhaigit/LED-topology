@@ -19,7 +19,7 @@
             <span class="status-dot"></span>
             <h3>{{ ss.name }}</h3>
         </div>
-        <p class="device-description">Type: {{ ss.source_type }}</p>
+        <p class="device-description">Type: {{ ss.source_type }}{% if ss.simulated %} (simulated){% endif %}</p>
 
         <div class="device-details">
             <div class="detail-row">
@@ -144,9 +144,9 @@
                 <select id="ss-type" name="type" required>
                     <option value="">Select type...</option>
                     <option value="system_metrics">System Metrics (CPU, Memory, Disk, Network)</option>
-                    <option value="environment">Environment (Temp, Humidity, Light, Motion)</option>
-                    <option value="multi_zone">Multi-Zone Temperature</option>
-                    <option value="gpio_input">GPIO Input (Digital)</option>
+                    <option value="environment">Environment, simulated (Temp, Humidity, Light, Motion)</option>
+                    <option value="multi_zone">Multi-Zone Temperature, simulated</option>
+                    <option value="gpio_input">GPIO Input, simulated (Digital)</option>
                 </select>
             </div>
             <div class="form-group">

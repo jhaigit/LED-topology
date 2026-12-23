@@ -64,6 +64,8 @@ class ScalarSource(ABC):
     """
 
     source_type: str = "unknown"
+    # True for a source that makes its values up; the web UI says so.
+    simulated: bool = False
 
     def __init__(self, config: ScalarSourceConfig | None = None):
         self._config = config or ScalarSourceConfig()
@@ -503,6 +505,7 @@ class ScalarSource(ABC):
             "name": self._config.name,
             "description": self._config.description,
             "source_type": self.source_type,
+            "simulated": self.simulated,
             "data_type": DataType.SCALAR.value,
             "scalar_format": self._config.scalar_format.name.lower(),
             "channel_count": self.total_channels,
@@ -551,3 +554,56 @@ class ScalarSourceManager:
     def to_list(self) -> list[dict[str, Any]]:
         """Convert all sources to list of dicts."""
         return [s.to_dict() for s in self._sources.values()]
+
+    def to_config(self) -> list[dict[str, Any]]:
+        """Export the sources for the config file, as load_from_config
+        reads them."""
+        result = []
+        for source in self._sources.values():
+            values = {
+                control["id"]: control["value"]
+                for control in source.controls.to_list()
+                if not control.get("readonly")
+            }
+            # Written as the entry's own field, where a hand-written file has
+            # it; twice, one would silently win over the other.
+            sample_rate = values.pop("sample_rate")
+            result.append(
+                {
+                    "id": source.config.id,
+                    "type": source.source_type,
+                    "name": source.config.name,
+                    "description": source.config.description,
+                    "sample_rate": sample_rate,
+                    "enabled": source.config.enabled,
+                    "control_values": values,
+                }
+            )
+        return result
+
+    def load_from_config(self, config: list[dict[str, Any]]) -> None:
+        """Create the sources of the config file. One that cannot be read is
+        logged and left out. The id, written by "Save Config", can be missing
+        in an entry written by hand: it then gets a new one."""
+        from ltp_controller.scalar_sources import SCALAR_SOURCE_TYPES
+
+        for item in config:
+            try:
+                source_type = item.get("type")
+                source_class = SCALAR_SOURCE_TYPES.get(source_type)
+                if source_class is None:
+                    logger.error(f"Unknown scalar source type: {source_type}")
+                    continue
+                source_config = ScalarSourceConfig(
+                    # Has to be a UUID: start() advertises it as one.
+                    id=str(UUID(str(item["id"]))) if item.get("id") else str(uuid4()),
+                    name=item.get("name", "Scalar Source"),
+                    description=item.get("description", ""),
+                    sample_rate=item.get("sample_rate", 1.0),
+                    enabled=item.get("enabled", True),
+                    control_values=item.get("control_values") or {},
+                )
+                self.add(source_class(source_config))
+                logger.info(f"Created scalar source: {source_config.name}")
+            except Exception as e:
+                logger.error(f"Failed to create scalar source: {e}")
