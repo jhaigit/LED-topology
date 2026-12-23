@@ -40,6 +40,39 @@ bytes, preventing all future reconnects.
 and closes the serial port. Called from all error paths and before creating a
 new device in `open()`.
 
+### Level Rule Does Not Re-send Its Actions
+
+**Status**: Open. Fix proposed 2026-12-22; owner: note it, do not address it
+for now.
+
+**Symptoms**: Presence is detected and the rule reads "on", but the light is
+off, and stays off until the rule next turns off and on again.
+
+**Seen**: 2026-12-22 on `block`, after restarting the services. The rule
+"office presence" turned on within 50 ms of Office Lights (a Nano on `3pi`)
+being discovered; the controller recorded the fill as sent, the light stayed
+off.
+
+**Cause**: A level rule runs its actions only when it turns on or off, and a
+fill or clear is one UDP packet that nobody confirms. If the packet is lost,
+or the device restarts afterwards (fleet restart, power cut, USB replug),
+nothing sends it again. Which of these it was on 2026-12-22 was not
+established; a restart of the fleet on `3pi` after the rule fired is the
+guess.
+
+**Proposed fix**: When a sink comes back (its connection or its serial device
+reconnects), send again the last fill or clear of the level rules that act on
+it; and send it once more a few seconds after the controller starts.
+
+**To decide first**: A light changed by hand in the meantime would go back to
+what the rule says when it reconnects.
+
+**Workaround**: Disable the rule and enable it again. When updating, restart
+the sink hosts first and the controller last.
+
+**Related**: §11.3 and §11.6 of
+`docs/proposals/rule-engine-state-and-timing-plan.md`.
+
 ---
 
 ## Protocol & UI Cleanup
