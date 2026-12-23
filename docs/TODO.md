@@ -73,6 +73,23 @@ the sink hosts first and the controller last.
 **Related**: §11.3 and §11.6 of
 `docs/proposals/rule-engine-state-and-timing-plan.md`.
 
+### Intermittent Simulator Test: Info Request Unanswered
+
+**Status**: Open, not looked into. Noted 2026-12-22.
+
+**Symptoms**: `test_cli_library_drives_the_firmware` in
+`tests/test_firmware/test_stream_serial_sim.py` fails now and then, also when
+run alone: 4 of 10 runs and 5 of 16 on 2026-12-22, the 16 with the source of
+commit `2a5353b`. In the failure looked at, the simulated 328P did not
+answer `refresh_info()` within the 1 s timeout (`Timeout waiting for response
+0x20`), right after `num_pixels` was set to 144 and read back.
+
+**To find out**: Whether it is the test (the simulator running slower than
+the timeout allows) or the firmware or library losing a request. If the
+latter, a real 328P could miss an info request after its pixel count changes;
+the serial sink asks for the info at every stream setup and closes the serial
+connection when no answer comes.
+
 ---
 
 ## Protocol & UI Cleanup
