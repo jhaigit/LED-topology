@@ -239,6 +239,24 @@ class TestStableIdentity:
         assert isinstance(a, uuid.UUID)
 
 
+class TestDefaultDescription:
+    @pytest.mark.parametrize(
+        "firmware, usb, expected",
+        [
+            ("ltp-stream+LCD", "USB Serial", "ltp-stream+LCD on /dev/ttyACM0 (USB Serial)"),
+            ("ltp-stream", None, "ltp-stream on /dev/ttyACM0"),
+            ("", "USB Serial", "USB Serial on /dev/ttyACM0"),
+            ("", None, "serial device on /dev/ttyACM0"),
+        ],
+    )
+    def test_says_what_the_device_runs(self, firmware, usb, expected):
+        candidate = fleet_mod.PortCandidate(
+            path="/dev/ttyACM0", real_path="/dev/ttyACM0", usb_description=usb
+        )
+        reported = fleet_mod.ReportedInfo(firmware_name=firmware)
+        assert fleet_mod.default_description(candidate, reported) == expected
+
+
 # ---------------------------------------------------------------------------
 # Adopt / retire loop (fakes; no hardware, no network)
 # ---------------------------------------------------------------------------
@@ -307,6 +325,7 @@ class TestFleetLoop:
         assert len(fleet.members) == 1
         member = next(iter(fleet.members.values()))
         assert member.name == "Hall Device"
+        assert member.sink.config.description == f"ltp-328p-dual on {port}"
         assert member.sink.renderer is renderer  # adopted, not reopened
         assert member.sink.config.device_id == stable_device_id(member.candidate, "Hall Device")
         await fleet.stop()

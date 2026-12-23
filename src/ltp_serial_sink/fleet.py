@@ -260,6 +260,17 @@ def stable_device_id(candidate: PortCandidate, reported_name: str) -> uuid.UUID:
     return uuid.uuid5(_FLEET_UUID_NS, key)
 
 
+def default_description(candidate: PortCandidate, reported: ReportedInfo) -> str:
+    """Description of a device the config gives none: what it runs, where it
+    is plugged in, and the USB product name, which alone names only the USB
+    chip (a Teensy and many CH340 adapters all say "USB Serial")."""
+    usb = candidate.usb_description
+    if reported.firmware_name:
+        text = f"{reported.firmware_name} on {candidate.real_path}"
+        return f"{text} ({usb})" if usb else text
+    return f"{usb or 'serial device'} on {candidate.real_path}"
+
+
 @dataclass
 class FleetMember:
     candidate: PortCandidate
@@ -362,8 +373,8 @@ class SerialFleet:
             or f"Serial LED Strip ({os.path.basename(candidate.real_path)})"
         )
         name = self._unique_name(base_name, candidate.real_path)
-        description = (override.description if override else None) or (
-            f"{candidate.usb_description or 'serial device'} on {candidate.real_path}"
+        description = (override.description if override else None) or default_description(
+            candidate, reported
         )
 
         device_id = stable_device_id(candidate, reported_name)

@@ -365,6 +365,7 @@ function renderSourceDetail(s) {
             <div class="detail-row"><span class="label">ID:</span> <span class="id-value">${esc(s.id)}</span></div>`;
     if (props.output) html += `<div class="detail-row"><span class="label">Output:</span> <span>${esc(props.output)}</span></div>`;
     if (props.rate) html += `<div class="detail-row"><span class="label">Rate:</span> <span>${props.rate} Hz</span></div>`;
+    if (s.capabilities && s.capabilities.firmware_name) html += `<div class="detail-row"><span class="label">Firmware:</span> <span>${esc(s.capabilities.firmware_name)}</span></div>`;
     if (s.capabilities && s.capabilities.git_commit) {
         html += `<div class="detail-row"><span class="label">Build:</span> <span>${esc(s.capabilities.git_commit.substring(0, 8))}`;
         if (s.capabilities.build_date) html += ` (${esc(s.capabilities.build_date)})`;
@@ -402,6 +403,7 @@ function renderSinkDetail(s) {
     else if (props.pixels) html += `<div class="detail-row"><span class="label">Pixels:</span> <span>${props.pixels}</span></div>`;
     if (props.type) html += `<div class="detail-row"><span class="label">Type:</span> <span>${esc(props.type)}</span></div>`;
     if (props.rate) html += `<div class="detail-row"><span class="label">Max Rate:</span> <span>${props.rate} Hz</span></div>`;
+    if (s.capabilities && s.capabilities.firmware_name) html += `<div class="detail-row"><span class="label">Firmware:</span> <span>${esc(s.capabilities.firmware_name)}</span></div>`;
     if (s.capabilities && s.capabilities.git_commit) {
         html += `<div class="detail-row"><span class="label">Build:</span> <span>${esc(s.capabilities.git_commit.substring(0, 8))}`;
         if (s.capabilities.build_date) html += ` (${esc(s.capabilities.build_date)})`;

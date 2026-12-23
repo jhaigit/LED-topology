@@ -70,10 +70,16 @@
                 <span class="value">{{ sink.device.properties.rate }} Hz</span>
             </div>
             {% endif %}
+            {% if sink.capabilities and sink.capabilities.firmware_name %}
+            <div class="detail-row">
+                <span class="label">Firmware:</span>
+                <span class="value">{{ sink.capabilities.firmware_name }}</span>
+            </div>
+            {% endif %}
             {% if sink.capabilities and sink.capabilities.git_commit %}
             <div class="detail-row">
                 <span class="label">Build:</span>
-                <span class="value build-info" title="{{ sink.capabilities.firmware_name or '' }} {{ sink.capabilities.build_date or '' }}">{{ sink.capabilities.git_commit[:8] }}{% if sink.capabilities.build_date %} ({{ sink.capabilities.build_date }}){% endif %}</span>
+                <span class="value build-info">{{ sink.capabilities.git_commit[:8] }}{% if sink.capabilities.build_date %} ({{ sink.capabilities.build_date }}){% endif %}</span>
             </div>
             {% endif %}
             <div class="detail-row">
@@ -917,7 +923,6 @@ document.addEventListener('DOMContentLoaded', loadKeyStatuses);
 .build-info {
     font-family: monospace;
     font-size: 0.85rem;
-    cursor: help;
 }
 </style>
 {% endblock %}
