@@ -1,6 +1,7 @@
 """Thermal camera source - AMG8833 Pattern and Source setup."""
 
 import logging
+import socket
 import threading
 import time
 from typing import Any
@@ -8,7 +9,7 @@ from typing import Any
 import numpy as np
 
 from ltp_source.patterns.base import Pattern, PatternRegistry
-from ltp_source.source import Source, SourceConfig
+from ltp_source.source import Source, SourceConfig, stable_device_id
 from ltp_thermal_source.amg8833 import AMG8833
 from ltp_thermal_source.palettes import PALETTES, apply_palette
 
@@ -233,6 +234,8 @@ def create_thermal_source(
         pattern_params["range_max"] = range_max
 
     config = SourceConfig(
+        # The sensor has no serial number: it is the one at this place.
+        device_id=stable_device_id(f"amg8833:{socket.gethostname()}:{bus}:{address:#04x}"),
         name=name,
         description="AMG8833 8x8 infrared thermal camera",
         dimensions=[8, 8],

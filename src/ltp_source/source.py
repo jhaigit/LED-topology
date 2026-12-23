@@ -6,7 +6,7 @@ import logging
 import threading
 import time
 from typing import Any
-from uuid import UUID, uuid4
+from uuid import NAMESPACE_DNS, UUID, uuid4, uuid5
 
 import numpy as np
 from pydantic import BaseModel, Field
@@ -31,6 +31,20 @@ from libltp.transport import ControlClient, ControlServer, DataSender, StreamMan
 from ltp_source.patterns import Pattern, PatternRegistry
 
 logger = logging.getLogger(__name__)
+
+
+_STABLE_ID_NS = uuid5(NAMESPACE_DNS, "ltp-source.device")
+
+
+def stable_device_id(key: str) -> UUID:
+    """The same id at every start, for a source that is one piece of hardware.
+
+    The controller's rules and routes hold a source by its id, so with the
+    random default they lose it at every restart (a presence rule on the
+    radar did, 2026-12-22). `key` says which hardware it is. A uuid5, which
+    is how the controller tells an id that lasts from a random one.
+    """
+    return uuid5(_STABLE_ID_NS, key)
 
 
 class SourceConfig(BaseModel):

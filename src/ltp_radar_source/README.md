@@ -77,6 +77,13 @@ Without `--address` it takes the first device advertising a name starting
 `HLK-LD2410` (`--name-prefix` to change). `--password` if the radar's
 Bluetooth password was changed from the factory `HiLink` in the HLKRadarTool
 app. Close that app first: the radar is unlikely to accept two connections.
+
+The source's id, which rules and routes on the controller hold it by, is made
+from the radar's address with `--address`, and from the host's name and
+`--name` without it. It stays the same over restarts; pinning the radar with
+`--address` also keeps it when the host or the source is renamed. Adding or
+changing `--address` changes it.
+
 To run it as a service see `deploy/README.md` (`ltp-radar-source.service`).
 
 ## How it talks to the radar

@@ -40,6 +40,7 @@ Reports older than STALE_S count as nobody there for the inputs too.
 from __future__ import annotations
 
 import logging
+import socket
 import threading
 import time
 from collections.abc import Callable
@@ -50,7 +51,7 @@ import numpy as np
 from ltp_radar_source import ld2410
 from ltp_radar_source.ble_link import DEFAULT_NAME_PREFIX, RadarLink
 from ltp_source.patterns.base import Pattern, PatternRegistry
-from ltp_source.source import Source, SourceConfig
+from ltp_source.source import Source, SourceConfig, stable_device_id
 
 logger = logging.getLogger(__name__)
 
@@ -504,7 +505,11 @@ def create_radar_source(
     connect: bool = True,
 ) -> Source:
     """A standard ltp_source.Source drawing an LD2410C with the 'ld2410' pattern."""
+    # A pinned radar is known by its own address, whatever host reads it. One
+    # found by name is not known until it is connected: host and source name.
+    key = f"ld2410:{address.lower()}" if address else f"ld2410:{socket.gethostname()}:{name}"
     config = SourceConfig(
+        device_id=stable_device_id(key),
         name=name,
         description="HLK-LD2410C 24 GHz presence radar (Bluetooth)",
         dimensions=dimensions or [60],
